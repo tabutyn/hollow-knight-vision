@@ -76,6 +76,16 @@ class ScreenshotErrorTests(unittest.TestCase):
         self.assertEqual(result['missingSelectedFrameIndices'], [1])
         self.assertEqual(result['archiveFrames'], 4)
 
+    def test_unscheduled_images_are_distinct_from_missing_images(self):
+        manifest = {'frames': [0, 1, 2, 3], 'summary': {'savedFrameCount': 3, 'complete': False}}
+        report = {'frames': 2, 'selectedFrameCount': 4, 'missingFrameIndices': [1], 'frameSchedule': 'visionFrames'}
+        for version in [report, dict(report, skippedBeforeVision=1)]:
+            coverage = scorer.archive_coverage(version, manifest)
+            self.assertEqual(coverage['skippedBeforeVision'], 1)
+            self.assertEqual(coverage['scheduledFrames'], 3)
+            self.assertEqual(coverage['scheduledImageCoverage'], 2 / 3)
+            self.assertEqual(coverage['missingSelectedFrameIndices'], [1])
+
     def test_local_support_availability_keeps_missing_images_and_unmeasured_spans(self):
         samples = [dict(captureTimestamp=100+t, island={'measured': measured})
                    for t, measured in [(0, False), (.05, True), (.1, False), (.3, False), (.35, True)]]

@@ -26,11 +26,18 @@ def fingerprint(path):
 def archive_coverage(report, manifest):
     summary = manifest['summary']
     selected = report.get('selectedFrameCount', report['frames'])
+    missing = report.get('missingFrameIndices', [])
+    skipped = report.get('skippedBeforeVision', 0)
+    if 'skippedBeforeVision' not in report and report.get('frameSchedule') == 'visionFrames':
+        skipped = selected - len(missing) - report['frames']
+    scheduled = selected - skipped
     return {'archiveFrames': len(manifest['frames']),
             'archiveSavedImages': summary['savedFrameCount'],
             'archiveComplete': summary['complete'],
             'selectedFrames': selected, 'replayedImages': report['frames'],
-            'missingSelectedFrameIndices': report.get('missingFrameIndices', []),
+            'skippedBeforeVision': skipped, 'scheduledFrames': scheduled,
+            'missingSelectedFrameIndices': missing,
+            'scheduledImageCoverage': report['frames'] / scheduled if scheduled else None,
             'selectedImageCoverage': report['frames'] / selected if selected else None,
             'note': 'Unavailable images are explicit gaps. They supply neither predicted poses nor successful tracking samples.'}
 
@@ -306,6 +313,7 @@ def score(reference_path, replay_dir, corrected_world=None, reference_origins=No
         capture_origin = first['capturedAt'] - reference['coarseMotionSamples'][0]['offset']
         world_origin = datetime.datetime.fromisoformat(reference['createdAt'].replace('Z', '+00:00')).timestamp()-978307200
     screenshots = screenshot_errors(snapshot, frames, capture_origin, world_origin, world_uses_capture_uptime)
+    archived = archive_coverage(report, manifest)
     result = {'schemaVersion': 1, 'sourcePathID': report['sourcePathID'],
               'pixels': [first['width'], first['height']],
               'referencePathSHA256': fingerprint(reference_path),
@@ -314,9 +322,9 @@ def score(reference_path, replay_dir, corrected_world=None, reference_origins=No
               'baselineWorldSHA256': fingerprint(baseline_snapshot_path),
               'referenceOriginsSHA256': fingerprint(reference_origins) if reference_origins else None,
               'visualDigest': report['visualDigest'], 'coverage': coverage,
-              'archiveCoverage': archive_coverage(report, manifest),
+              'archiveCoverage': archived,
               'localMeasurementAvailability': local_measurement_availability(
-                  output['trackingSamples'], report.get('selectedFrameCount', report['frames']),
+                  output['trackingSamples'], archived['scheduledFrames'],
                   ground_only=world_uses_capture_uptime),
               'camera': camera, 'persistedScreenshots': screenshots,
               'motion': motion_diagnostics(frames),
