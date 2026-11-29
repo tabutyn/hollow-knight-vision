@@ -224,6 +224,15 @@ Open **Hacker** or press `H` to build a second atlas that is independent from Ga
 
 ## Saved-input replay and checks
 
+The installed Mac app can probe a Core ML training run without starting the game or selecting a new active model. Pass the directory containing `training.json` and the native export.
+
+```sh
+"/Applications/Hollow Knight Vision.app/Contents/MacOS/HollowKnightVision" \
+  --model-probe "/path/to/training-run" --image "/path/to/frame.png"
+```
+
+Omit `--image` for a black 640 × 360 test frame. Add `--cpu-only` to compare CPU inference. The JSON includes the model path, trained classes, inference time and normalized top-left boxes. CPU inference can still reflect rounding from a half-precision export.
+
 Gameplay, Label, Stencil, Model, and Hacker are the workspaces; Ops is part of Settings. The
 old video reconstruction command is retired; recorded game input still replays
 through the actual game and receiver:

@@ -34,4 +34,7 @@ artifacts/
 *.pt
 *.mlmodel
 *.mlpackage/
+# Generated two-head test fixture with constant boxes and no training data.
+!macos/Tests/HollowKnightVisionTests/probe-detector.mlpackage/
+!macos/Tests/HollowKnightVisionTests/probe-detector.mlpackage/Data/com.apple.CoreML/model.mlmodel
 *.hkvtraining

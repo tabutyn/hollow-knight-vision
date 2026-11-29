@@ -439,6 +439,17 @@ struct HollowKnightVisionApp: App {
             fputs("Retired option: \(retired). See RETIRED_FEATURES.md for supported workflows.\n", stderr)
             exit(64)
         }
+        if let index = CommandLine.arguments.firstIndex(of: "--model-probe") {
+            do {
+                let report = try ObjectModelProbe.run(Array(CommandLine.arguments.dropFirst(index + 1)))
+                FileHandle.standardOutput.write(try JSONEncoder().encode(report))
+                print()
+                exit(0)
+            } catch {
+                fputs("Object model probe failed: \(error.localizedDescription)\n", stderr)
+                exit(1)
+            }
+        }
         if let index = CommandLine.arguments.firstIndex(of: "--recover-bot-exit-path") {
             do {
                 FileHandle.standardOutput.write(try BotRecordedAtlasPath.exitData(Array(CommandLine.arguments.dropFirst(index + 1))))
