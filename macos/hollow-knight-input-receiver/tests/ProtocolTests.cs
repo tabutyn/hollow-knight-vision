@@ -7,6 +7,32 @@ namespace HollowKnightVisionInputReceiver
     // Kept dependency-free so it can run before Unity/mod-loader setup.
     internal static class ProtocolTests
     {
+        private static void TestWaypointContact()
+        {
+            var target = Newtonsoft.Json.Linq.JObject.Parse("{id:'pin',scene:'Tutorial_01',x:-0.525,y:5,radiusPx:5}");
+            var arrival = GymWaypointArrival.Parse(target);
+            var actor = new HackerActorState { Width = 10, Height = 27, ScreenX = 317, ScreenY = 307 };
+            var frame = new GroundTruthTelemetry { Actors = new HackerActorTelemetry { Hero = actor },
+                HeroAvailable = true, CameraAvailable = true, Grounded = true, SceneName = "Tutorial_01",
+                PixelsPerWorldUnitX = 20, PixelsPerWorldUnitY = 20, ProjectionPixelWidth = 640, ProjectionPixelHeight = 360 };
+            arrival.Observe(frame, 1416, 5, true); // (-3,100), target (-11,100).
+            Assert("outside at first boundary", arrival.Pending);
+            actor.ScreenX = 314;
+            frame.Grounded = false; arrival.Observe(frame, 1417, 5, true);
+            frame.Grounded = true; arrival.Observe(frame, 1417, 0, true);
+            frame.SceneName = "Town"; arrival.Observe(frame, 1417, 5, true);
+            frame.SceneName = "Tutorial_01"; arrival.Observe(frame, 1417, 5, false);
+            Assert("contact requires live, grounded Knight in requested playing scene", arrival.Pending);
+            arrival.Observe(frame, 1418, 5, true);
+            actor.ScreenX = 309; arrival.Observe(frame, 1419, 5, true);
+            actor.ScreenX = 320; arrival.Observe(frame, 1422, 5, true);
+            var hit = arrival.Receipt["contact"];
+            Assert("first grounded contact survives an outside boundary", (int)hit["tick"] == 1418 &&
+                (int)hit["feetXpx"] == -6 && (int)hit["targetXpx"] == -11 && (int)hit["distancePx"] == 5);
+            Assert("next action has a fresh latch", GymWaypointArrival.Parse(target).Pending);
+            Assert("ordinary requests have no receipt", GymWaypointArrival.Parse(null) == null);
+        }
+
         private static int Main()
         {
             Assert("owned paused boundary", CheckpointCapturePolicy.OwnsPausedBoundary(true, 0f, "a", "a"));
@@ -32,6 +58,7 @@ namespace HollowKnightVisionInputReceiver
             Assert("enabled neutral ack", InputSnapshot.Ack("test", 10, true, VisionButtons.None).Contains("\"enabled\":true"));
             Assert("disabled ack", InputSnapshot.Ack("test", 11, false, VisionButtons.ActionX).Contains("\"appliedButtons\":0"));
             Assert("opposite directions neutral", InputSnapshot.Normalize(VisionButtons.Left | VisionButtons.Right | VisionButtons.ActionA) == VisionButtons.ActionA);
+            TestWaypointContact();
             TestHeartbeatCoalescingAndTapDelivery();
             TestWatchdogAndDisconnectPriority();
             TestNewSessionInitialNeutralIsDelivered();

@@ -14,6 +14,8 @@ namespace HollowKnightVisionInputReceiver
     {
         private const int GymWidth = 640, GymHeight = 360;
         private string gymDirectory;
+        private bool gymAllowsDecisionWait;
+        private GymWaypointArrival gymArrival;
         private string gymEpisode;
         private int gymSeed, gymStep, gymFramesLeft, gymArmedFrame, gymTicks, gymHealth, gymDamage, gymRenderHz;
         private float gymActivity, gymGroundedAt;
@@ -33,9 +35,11 @@ namespace HollowKnightVisionInputReceiver
             var config = JObject.Parse(File.ReadAllText(Path.Combine(gymDirectory, "episode.json")));
             gymEpisode = Guid.Parse(config.Value<string>("episode")).ToString();
             gymSeed = config.Value<int>("seed");
+            gymGroundStartRequest = config["groundStart"];
             practiceRecovery = config.Value<string>("practice") == "policy-handoff";
             practiceTablet = config.Value<string>("practice") == "inspect-tablet";
             gymVisual = config.Value<string>("domain") == "gameplay";
+            gymAllowsDecisionWait = config.Value<string>("evaluation") == "sign-return";
             gymRenderHz = config.Value<int?>("renderHz") ?? 60;
             if (gymRenderHz != 60 && gymRenderHz != 120)
                 throw new InvalidDataException("Unsupported Gym frame rate.");
@@ -56,6 +60,14 @@ namespace HollowKnightVisionInputReceiver
             try {
                 var gm = GameManager.instance;
                 // Neither an idle client nor a failed training process may leave input held.
+                if (gymAllowsDecisionWait && gymReady && gymFramesLeft == 0 && Time.realtimeSinceStartup - gymActivity > 12) {
+                    var heartbeat = Path.Combine(gymDirectory, "decision-wait");
+                    if (File.Exists(heartbeat)) {
+                        var ticket = File.ReadAllText(heartbeat);
+                        File.Delete(heartbeat);
+                        if (ticket == gymEpisode + "/" + gymStep) gymActivity = Time.realtimeSinceStartup;
+                    }
+                }
                 if (Time.realtimeSinceStartup - gymActivity > (gymReady ? 30 : 120)) {
                     device.SetState(null, -1, false, VisionButtons.None);
                     Application.Quit(); return;
@@ -84,6 +96,12 @@ namespace HollowKnightVisionInputReceiver
                     }
                     if (gymGroundedAt == 0) gymGroundedAt = Time.time;
                     if (Time.time - gymGroundedAt < 0.35f) return;
+                    if (gymGroundStartRequest != null && gymGroundStart == null) {
+                        gymGroundStart = PlaceAtGymGroundStart(hero);
+                        gymGroundedAt = 0;
+                        return;
+                    }
+                    if (gymGroundStart != null) VerifyGymGroundStart(hero);
                     if (practiceTablet && !tabletPositioned) {
                         PlaceAtPracticeTablet(hero);
                         tabletPositioned = true;
@@ -111,6 +129,7 @@ namespace HollowKnightVisionInputReceiver
                 File.Delete(path);
                 if (request.Value<string>("episode") != gymEpisode || request.Value<int>("step") != gymStep + 1)
                     throw new InvalidDataException("Out-of-sequence gym action.");
+                gymArrival = GymWaypointArrival.Parse(request["waypointArrival"]);
                 gymStep++;
                 gymActivity = Time.realtimeSinceStartup;
                 gymFramesLeft = request.Value<int>("ticks");
@@ -169,6 +188,8 @@ namespace HollowKnightVisionInputReceiver
                 gymDamage += Math.Max(0, gymHealth - hp);
                 gymHealth = hp;
                 gymTicks++;
+                if (gymArrival != null && gymArrival.Pending && hp > 0)
+                    gymArrival.Observe(CaptureGymTelemetry(), gymTicks, hp, GameManager.instance.gameState == GlobalEnums.GameState.PLAYING);
                 if (--gymFramesLeft > 0 && hp > 0 && GameManager.instance.sceneName == "Tutorial_01") return;
                 gymFramesLeft = 0;
                 Time.timeScale = 0;
@@ -182,11 +203,13 @@ namespace HollowKnightVisionInputReceiver
             var observation = JObject.Parse(CaptureGymTelemetry().ToJson(gymEpisode));
             observation["episode"] = gymEpisode;
             observation["step"] = gymStep;
+            if (gymArrival != null) observation["waypointArrival"] = gymArrival.Receipt;
             observation["ticks"] = gymTicks;
             observation["simulationHz"] = Mathf.RoundToInt(1f / Time.captureDeltaTime);
             observation["renderHz"] = Application.targetFrameRate;
             observation["health"] = gymHealth;
             observation["damage"] = gymDamage;
+            if (gymStep == 0 && gymGroundStart != null) observation["groundStart"] = gymGroundStart;
             RecordGymGeo(observation, gm.sceneName);
             observation["invincible"] = invincibilityEnabled;
             observation["noSave"] = gm.profileID < 0 && gm.gameConfig.disableSaveGame;
