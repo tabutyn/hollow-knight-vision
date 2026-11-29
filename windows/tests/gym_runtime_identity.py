@@ -144,18 +144,19 @@ def verify(host, root):
         (detector / manifest["modelFilename"]).write_bytes(fixture.read_bytes())
         probe_manifest = manifest | dict(id=run, classIdentifiers=["enemies.crawlid", "game.playable-knight",
                                                                    "world.geo-deposit", "enemies.shade"])
-        def probe():
+        def probe(expected_status):
             reply = subprocess.run([host, "--model-probe", linked_restore], capture_output=True, text=True, timeout=30)
-            assert reply.returncode == 0, reply.stderr
+            assert reply.returncode == expected_status, (reply.stdout, reply.stderr)
             return json.loads(reply.stdout)
 
         write_json(detector / "training.json", probe_manifest)
-        loaded = probe()
-        assert loaded["inferenceRan"] and set(loaded["trainedClassIdentifiers"]) == set(classes)
+        loaded = probe(0)
+        assert loaded["ok"] and loaded["inferenceRan"] and set(loaded["trainedClassIdentifiers"]) == set(classes)
         assert any(box["ClassIdentifier"] == "game.playable-knight" for box in loaded["detections"])
         write_json(detector / "training.json", probe_manifest | dict(trainedClassIdentifiers=[]))
-        disabled = probe()
-        assert not disabled["inferenceRan"] and disabled["trainedClassIdentifiers"] == [] and disabled["detections"] == []
+        disabled = probe(1)
+        assert not disabled["ok"] and not disabled["inferenceRan"]
+        assert disabled["trainedClassIdentifiers"] == [] and disabled["detections"] == []
     finally:
         if os.name == "nt":
             linked.rmdir()
