@@ -33,6 +33,13 @@ jobs:
         env:
           HKV_CODE_SIGN_IDENTITY: "-"
         run: macos/build-app.sh --package-only
+      - name: Verify packaged SwiftPM stencil resources
+        run: |
+          resources="macos/build/Hollow Knight Vision.app/Contents/Resources"
+          bundle="$resources/HollowKnightVision_HollowKnightVision.bundle"
+          for file in labeling-contracts.json menu-stencil-positions.json; do
+            cmp "$resources/$file" "$(find "$bundle" -type f -name "$file")"
+          done
 
   python-coverage:
     runs-on: macos-15
