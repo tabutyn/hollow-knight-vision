@@ -21,6 +21,7 @@ import uuid
 import numpy as np
 import torch
 from stable_baselines3 import PPO
+from bot_training_device import add_device_argument, training_device
 
 from export_bot_policy import export_policy, write_parity_fixture
 from gym_authored_route import AuthoredRoute, PitJumpPractice, RoutePractice
@@ -1480,7 +1481,7 @@ def train_with_worker(args, shared, limit):
     trainer_source = hashlib.sha256(b"".join(Path(__file__).with_name(name).read_bytes() for name in (
         Path(__file__).name, "hacker_gym.py", "gym_platform_teacher.py", "gym_cache_teacher.py",
         "gym_policy_search.py", "gym_demonstration_teacher.py", "gym_combat_rehearsal.py", "gym_authored_route.py",
-        "gym_landing_rehearsal.py", "gym_blockade_response.py", "gym_route_rehearsal.py", "gym_general_training.py"))).hexdigest()
+        "gym_landing_rehearsal.py", "gym_blockade_response.py", "gym_route_rehearsal.py", "gym_general_training.py", "bot_training_device.py"))).hexdigest()
     work = root / hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()[:20]
     work.mkdir(exist_ok=True)
     snapshot = work / "authored-ground.json"
@@ -1510,6 +1511,8 @@ def train_with_worker(args, shared, limit):
     supplied = measured_candidate(args.candidate, checkpoint, identity) if args.candidate else None
     model = PPO.load(checkpoint / "model.zip", device="cpu")
     torch.set_num_threads(1)
+    if general and not args.baseline_only:
+        device_report = training_device(args.device, model.policy, batch_size=64, rollout=True)
     expert_inputs = np.empty((0, len(SCHEMAS[version]) * manifest["historyLength"]), np.float32)
     routes = None
     climbing_graph = None
@@ -1631,11 +1634,11 @@ def train_with_worker(args, shared, limit):
             print(f"Training {args.domain} PPO batch {number + 1} for {args.training_steps} decisions", flush=True)
             path, training_seeds, attack_temperature, jump_temperature = train_batch(
                 env, incumbent, previous, work, number, args.training_steps,
-                attack_temperature=args.attack_exploration_temperature, jump_temperature=jump_temperature,
+                device=device_report["effective"], attack_temperature=args.attack_exploration_temperature, jump_temperature=jump_temperature,
                 blocked_recovery_temperature=blocked_temperature,
                 initial_attack_exploration="attackExplorationTemperature" not in state)
             verify_environment()
-            state["pendingPPO"] = dict(round=number, trainer=trainer_source, filename=path.name,
+            state["pendingPPO"] = dict(round=number, trainer=trainer_source, filename=path.name, trainingDevice=device_report,
                                        sha256=sha(path), seeds=training_seeds, attackTemperature=attack_temperature,
                                        jumpTemperature=jump_temperature, blockedRecoveryTemperature=blocked_temperature)
             save_json(state_file, state)
@@ -1650,6 +1653,8 @@ def train_with_worker(args, shared, limit):
                         trainingSteps=args.training_steps, attackTemperature=attack_temperature, jumpTemperature=jump_temperature,
                         blockedRecoveryTemperature=blocked_temperature,
                         incumbent=prior, candidate=result, matched=[])
+        if "trainingDevice" in state["pendingPPO"]:
+            evidence["trainingDevice"] = state["pendingPPO"]["trainingDevice"]
         learner_path = path
         private_rehearsal = None
         wall = ppo_wall_rehearsal(work, result, candidate_trace.contacts, prior)
@@ -2166,6 +2171,7 @@ def main():
     parser.add_argument("--baseline-only", action="store_true")
     parser.add_argument("--wait-for-worker", action="store_true",
                         help="Queue this comparison behind the current Gym worker within the training time budget.")
+    add_device_argument(parser)
     args = parser.parse_args()
     args.game, args.vision, args.support = (path.resolve() for path in (args.game, args.vision, args.support))
     if not 0 < args.hours <= 168 or min(args.max_steps, args.stall_steps, 1 if args.rounds is None else args.rounds) < 1:

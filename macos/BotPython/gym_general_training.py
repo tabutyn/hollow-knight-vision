@@ -511,10 +511,10 @@ def practice_temperatures(policy, output, number, schema, attack_temperature, ju
     holding_attack = latest("previous_attack") > .5
     jump_at_contact = (latest("previous_jump") < .5) & contact
     with torch.no_grad():
-        heads = policy.get_distribution(torch.from_numpy(observations)).distribution
-        release = heads[3].probs[nearby & holding_attack, 0]
-        press = heads[3].probs[nearby & ~holding_attack, 1]
-        jump = heads[2].probs[jump_at_contact, 1]
+        heads = policy.get_distribution(torch.as_tensor(observations, device=policy.device)).distribution
+        release = heads[3].probs.cpu()[nearby & holding_attack, 0]
+        press = heads[3].probs.cpu()[nearby & ~holding_attack, 1]
+        jump = heads[2].probs.cpu()[jump_at_contact, 1]
 
     def rarely_samples(probabilities):
         return probabilities.numel() >= 6 and 2 * (probabilities < .1).sum() > probabilities.numel()
@@ -523,14 +523,14 @@ def practice_temperatures(policy, output, number, schema, attack_temperature, ju
             jump_temperature if jump.numel() >= 4 and jump.mean() < .04 else 1.0)
 
 
-def train_batch(env, incumbent, previous, output, number, steps, *, attack_temperature=1.0,
+def train_batch(env, incumbent, previous, output, number, steps, *, device="cpu", attack_temperature=1.0,
                 jump_temperature=1.0, blocked_recovery_temperature=1.0, initial_attack_exploration=False):
     """Resume the learner even when its previous weights were still below publication quality."""
     starts = PracticeStarts(output / "practice-starts.json")
     graph = AuthoredRoute.load(env.labels) if starts.route else None
     practice = EncounterPractice(env, incumbent, number, output / "practice.jsonl", starts,
                                  lesson_folder=output, route_graph=graph)
-    learner = PPO.load(previous, env=practice, device="cpu", custom_objects={
+    learner = PPO.load(previous, env=practice, device=device, custom_objects={
         "policy_class": EncounterExplorationPolicy,
         "n_steps": 128, "n_epochs": 3, "batch_size": 64, "learning_rate": 0.00004,
         "target_kl": 0.012, "ent_coef": 0.012, "seed": number + 42})

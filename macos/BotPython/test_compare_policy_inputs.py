@@ -186,8 +186,10 @@ class PolicyComparisonTests(unittest.TestCase):
         self.enterContext(patch.object(comparison, "HackerGym", return_value=PairedRoom()))
         if not self.native:
             verify = self.enterContext(patch.object(comparison.subprocess, "run"))
-        comparison.main(self.arguments)
+        device = os.environ.get("HKV_TEST_BOT_DEVICE", "cpu")
+        comparison.main(self.arguments + ["--device", device])
         report = self.report()
+        self.assertEqual(report["trainingDevice"]["effective"], device)
         self.assertEqual(set(report["models"]), {"full", "compact"})
         hashes = report["evaluationSHA256"]
         self.assertEqual(report["nativeParityVisionSHA256"], hashes.get("visionSource", hashes["vision"]))
