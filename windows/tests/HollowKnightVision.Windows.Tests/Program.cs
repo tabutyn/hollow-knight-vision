@@ -20,6 +20,11 @@ if (args is ["-batchmode", ..] && Environment.GetEnvironmentVariable("HKV_GYM_TE
     GymReceiverFixture.Run(args, gymFixture, gymEpisodeDirectory);
     return;
 }
+if (args is ["--policy-gpu-audit", var export])
+{
+    PolicyGpuTests.VerifyExport(export);
+    return;
+}
 if (args.Contains("--gpu-only"))
 {
     GroundComputeProcessingTests.TestCudaPatchParityAndReuse();
@@ -451,6 +456,7 @@ var tests = new List<(string Name, Action Run)>
     ("input snapshot wire codec preserves versioned state", InputBridgeParityTests.TestWireCodecRoundTripsVersionedSnapshot),
     ("input checkpoint control messages round trip", InputBridgeParityTests.TestCheckpointControlMessagesRoundTrip),
     ("native bot policy projects the same observation columns as PPO", BotPolicyTests.TestProjectedPolicyUsesOnlySelectedHistoryColumns),
+    ("native bot preserves saturated heads and CPU fallback", PolicyGpuTests.TestFallbackAndSaturation),
     ("native bot verification checks action heads and bound checkpoint hashes", BotPolicyTests.TestNativePolicyChecksActionsAndCheckpointHashes),
     ("native bot maps every action head without conflicting buttons", BotPolicyTests.TestNativeActionsMapEachHeadWithoutConflictingButtons),
     ("wall evidence changes a native jump decision and preserves legacy history projection", BotPolicyTests.TestWallFeatureChangesNativeJumpAndLegacyPreservesHistory),

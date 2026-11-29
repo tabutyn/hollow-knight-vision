@@ -40,6 +40,8 @@ public sealed class BotNativePolicy
     public string SourceCheckpointSha256 => document.SourceSha256;
     public int FeatureCount => document.FeatureNames.Length;
     public bool SupportsMaskedKnight => document.SupportsMaskedKnight == true;
+    public static string? ComputeQualification => CudaPolicyEvaluator.Status;
+    public static long AcceleratedLayerDispatches => CudaPolicyEvaluator.Dispatches;
 
     private sealed record RuntimeManifest(int SchemaVersion, string PolicyFile,
         [property: JsonPropertyName("policySHA256")] string PolicySha256,
@@ -128,6 +130,11 @@ public sealed class BotNativePolicy
     }
 
     internal static float[] Forward(float[] current, IReadOnlyList<Layer> layers)
+    {
+        return CudaPolicyEvaluator.TryEvaluate(current, layers) ?? ForwardCpu(current, layers);
+    }
+
+    internal static float[] ForwardCpu(float[] current, IReadOnlyList<Layer> layers)
     {
         foreach (var layer in layers)
         {
