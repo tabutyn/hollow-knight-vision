@@ -5,7 +5,7 @@ import hashlib
 import json
 from pathlib import Path
 
-from hkv_bot_dataset import ACTION_SIZES, HISTORY_LENGTH, SCHEMAS
+from hkv_bot_dataset import ACTION_SIZES, TRAVERSE_ACTION_SIZES, HISTORY_LENGTH, SCHEMAS
 
 
 def export_policy(model_directory, output_directory=None):
@@ -22,14 +22,15 @@ def export_policy(model_directory, output_directory=None):
     digest = hashlib.sha256((root / 'model.zip').read_bytes()).hexdigest()
     version = manifest.get('schemaVersion')
     names = SCHEMAS.get(version)
+    sizes = manifest.get('actionSizes')
     if (names is None or manifest.get('featureNames') != names
-            or manifest.get('historyLength') != HISTORY_LENGTH or manifest.get('actionSizes') != ACTION_SIZES
+            or manifest.get('historyLength') != HISTORY_LENGTH or sizes not in (ACTION_SIZES, TRAVERSE_ACTION_SIZES)
             or manifest.get('modelSHA256') != digest):
         raise ValueError('The checkpoint manifest or observation contract is incompatible')
     model = PPO.load(root / 'model.zip', device='cpu')
     model.policy.set_training_mode(False)
     if (model.observation_space.shape != (len(names) * HISTORY_LENGTH,)
-            or model.action_space.nvec.tolist() != ACTION_SIZES
+            or model.action_space.nvec.tolist() != sizes
             or type(model.policy.pi_features_extractor) not in (FlattenExtractor, ColumnExtractor)
             or not isinstance(model.policy.action_dist, MultiCategoricalDistribution)):
         raise ValueError('Only flat observations and MultiDiscrete PPO actors are supported')
@@ -45,10 +46,15 @@ def export_policy(model_directory, output_directory=None):
     layers.append((model.policy.action_net, 'linear'))
     payload = {'schemaVersion': 1, 'observationSchemaVersion': version,
                'modelName': manifest.get('name', root.name), 'featureNames': names,
-               'historyLength': HISTORY_LENGTH, 'actionSizes': ACTION_SIZES,
+               'historyLength': HISTORY_LENGTH, 'actionSizes': sizes,
                'sourceCheckpointSHA256': digest, 'layers': []}
     if isinstance(model.policy.pi_features_extractor, ColumnExtractor):
         payload.update(schemaVersion=2, inputColumns=model.policy.pi_features_extractor.indices.tolist())
+    frame = getattr(model, 'traverse_input_frame', 'routeRelative')
+    if frame != 'routeRelative':
+        if frame != 'frontierRelative' or version not in (14, 17) or sizes != TRAVERSE_ACTION_SIZES:
+            raise ValueError('Unsupported Traverse training coordinate frame')
+        payload['traverseInputFrame'] = frame
     if (manifest.get('supportsMaskedKnight') or manifest.get('maskedKnightTrainingExamples', 0) > 0) and manifest.get('botDomain') == 'gameplay':
         payload['supportsMaskedKnight'] = True
     for module, activation in layers:

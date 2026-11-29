@@ -19,6 +19,21 @@ In **Hacker**, choose **Waypoints** in the editing-target menu. Choose **Add way
 
 With modded gameplay running in that room, choose **Seek**. The Atlas sends the next hop toward the selected floor point to frozen Traverse batch 202. Selecting or moving a waypoint during a seek immediately retargets the motor. The status shows the buttons Traverse presses, a missing route, or grounded arrival. **Stop** releases control. Manual seeking pauses automatic policy dispatch. Each seek records its destination, checkpoint hash, observations, button changes and stop reason in the Hacker bot evaluations.
 
+### Waypoint practice in Gymnasium
+
+The receiver checks the Knight’s grounded feet on every 60 Hz Gym tick and returns the first contact inside each six-tick decision. It projects the feet and saved floor into the current room chart and rounds each coordinate before measuring Manhattan distance. The Atlas supplies the radius from its Knight width. Alternate starts require a supported, body-clear floor, normal health and ordinary enemy damage. A Gym order carries the same game process, health and simulation clock through each successful handoff.
+
+Run `BotPython/waypoint_practice.py` with the installed Vision executable, the modded game executable, a copy of the room’s authored ground labels and its saved path connections. For example, from this directory:
+
+```sh
+python BotPython/waypoint_practice.py train --game "$GAME" --vision "$VISION" \
+  --labels "$LABELS" --connections "$CONNECTIONS" --parent "$CHECKPOINT" --output "$CANDIDATE"
+python BotPython/waypoint_practice.py local-gate --game "$GAME" --vision "$VISION" \
+  --labels "$LABELS" --connections "$CONNECTIONS" --actor "$CANDIDATE" --output "$GATE"
+```
+
+The first stage cycles through both directions of the middle stair and the lower return ledge. The checkpoint keeps its 828 inputs, nine button heads and frontier-relative coordinate frame. A candidate is written to its own directory. Ten reserved seeds per directed crossing measure local transfer. To extend the starts, pass `--stage 1 --previous-gate "$GATE"` with a parent that passed at least eight trials in each direction. The `pairs` and `orders` modes additionally take `--pins` pointing to a copy of the four saved Atlas waypoints. They test 120 directed fresh starts and 24 continuous orders, respectively. Run the ordinary entrance-to-Dirtmouth assessment independently before selecting a new playing policy.
+
 ## Thinking
 
 Select **Enable Thinking (load local model)** before choosing Normal or Modded.

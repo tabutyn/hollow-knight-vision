@@ -38,7 +38,7 @@ final class GymHackerPath {
         objectiveReachable = false
     }
 
-    func observe(_ sample: ReceiverGroundTruthSample, ticks: Int, direction: Int, frameSize: CGSize? = nil) -> BotObservation? {
+    func observe(_ sample: ReceiverGroundTruthSample, ticks: Int, direction: Int, frameSize: CGSize? = nil, waypoint: AtlasWaypoint? = nil) -> BotObservation? {
         let t = Double(ticks) / 60
         let size = frameSize ?? CGSize(width: sample.projectionPixelWidth ?? 0, height: sample.projectionPixelHeight ?? 0)
         guard var row = source.makeObservation(sample, size: size, timestamp: t, observedAt: t, generation: 1,
@@ -59,7 +59,7 @@ final class GymHackerPath {
             objectivePlaced = paths.setFixedObjective(room: key, world: objective)
         }
         paths.observe(room: key, camera: CGPoint(x: point.x-size.width/2, y: point.y-size.height/2),
-                      width: size.width, row: &row, grounded: sample.grounded)
+                      width: size.width, row: &row, grounded: sample.grounded, waypoint: waypoint)
         if objective != nil && camera.sceneName != "Tutorial_01" {
             row.roadHint = nil
             row.policyScene?.routes.removeAll { !$0.hint.frontier }
@@ -77,6 +77,7 @@ final class GymHackerPath {
 enum HackerGymEncoder {
     private struct Frame: Decodable {
         let sample: ReceiverGroundTruthSample
+        let waypoint: AtlasWaypoint?
         let previous: [Int]
         let health, ticks: Int
     }
@@ -105,14 +106,34 @@ enum HackerGymEncoder {
         var history = BotObservationHistory(), blockades = BotBlockadeVisit()
         var covered = Set<BotHackerAtlasCoverage.Cell>()
         var origin: CGPoint?
+        let env = ProcessInfo.processInfo.environment
+        let directional = env["HKV_GYM_TRAVERSE_FRAME"] == "1"
+        guard let trainingFrame = TraverseInputFrame(rawValue: env["HKV_GYM_INPUT_FRAME"] ?? "routeRelative") else {
+            throw BotRuntimeError.incompatible("Unknown motor coordinate frame.")
+        }
+        let policy = try env["HKV_GYM_EVALUATION_ACTOR"].map {
+            $0 == "bundled" ? try BotNativePolicy.waypointTraverse.get() : try BotNativePolicy.load(from: URL(fileURLWithPath: $0))
+        }
+        if directional && ![14, 17].contains(version) || policy.map({ !directional || $0.document.observationSchemaVersion != version }) == true {
+            throw BotRuntimeError.incompatible("The native Traverse actor and observation schema must match.")
+        }
+        let inputFrame = policy?.document.traverseInputFrame ?? trainingFrame
+        var decoder = BotTraverseDecoder(seed: UInt64(env["HKV_GYM_EVALUATION_SEED"] ?? "") ?? 0)
+        var previousTime: Double?
+        var mirrored = false
+        var previousGoal: AtlasWaypoint?
         while let line = readLine() {
             let frame = try JSONDecoder().decode(Frame.self, from: Data(line.utf8))
             let sample = frame.sample, t = Double(frame.ticks) / 60
+            if previousGoal != frame.waypoint {
+                history.reset(); decoder.reset(); previousTime = nil; mirrored = false
+                previousGoal = frame.waypoint
+            }
             let action = try BotAction(values: frame.previous)
             let direction = Int(action.previousFeatures[0])
             let size = CGSize(width: sample.projectionPixelWidth ?? 0, height: sample.projectionPixelHeight ?? 0)
             var response: [String: Any] = ["issues": ["missing-camera"]]
-            if var row = path.observe(sample, ticks: frame.ticks, direction: direction),
+            if var row = path.observe(sample, ticks: frame.ticks, direction: direction, waypoint: frame.waypoint),
                let camera = GroundTruthCameraTransform(sample: sample, observedAt: t, frameSize: size) {
                 let point = HackerAtlasCameraPlacement.cameraPosition(camera)
                 if origin == nil { origin = point }
@@ -132,23 +153,52 @@ enum HackerGymEncoder {
                 response = ["issues": row.issues, "pathReachable": path.objectiveReachable]
                 if let progress = row.pathProgress { response["pathProgress"] = progress }
                 if let alignment = row.pathAlignment { response["pathAlignment"] = alignment }
-                if let input = history.input(row, previousAction: action, now: t,
-                    includeScreenTerrain: version >= BotObservationContract.screenPolicyVersion,
-                    includeBlockade: version >= BotObservationContract.blockadePolicyVersion,
-                    includeGeoCaches: version >= BotObservationContract.geoPolicyVersion,
-                    includeAtlas: version >= BotObservationContract.generalPolicyVersion,
-                    includeAtlasMap: version >= BotObservationContract.atlasMapVersion,
-                    includeRoad: version >= BotObservationContract.roadVersion,
-                    includePickup: version >= BotObservationContract.pickupVersion,
-                    includeCocoons: version >= BotObservationContract.cocoonVersion,
-                    includeDoors: version >= BotObservationContract.doorVersion,
-                    includeSharedPath: version >= BotObservationContract.sharedPathVersion,
-                    includeCompactGeometry: version >= BotObservationContract.compactGeometryPolicyVersion, compactGeometryVersion: version) {
-                    response["input"] = input.withUnsafeBytes { Data($0).base64EncodedString() }
+                let scene = row.policyScene
+                let route = scene?.routes.first { $0.hint == row.roadHint }
+                if let goal = frame.waypoint {
+                    guard let measure = scene?.manualWaypoint, measure.point == goal, measure.hasFloor,
+                          let pos = scene?.navigationPosition, pos.chart == "scene/" + goal.scene else {
+                        response["issues"] = ["unmeasured-waypoint-floor"]
+                        try write(response)
+                        history.reset(); decoder.reset(); previousTime = nil; mirrored = false
+                        continue
+                    }
+                    let distance = pos.feet.distance(measure.ground)
+                    response["waypointRadiusPx"] = pos.arrivalRadius
+                    response["waypointDistancePx"] = distance
+                    response["groundedAtWaypoint"] = scene?.grounded == true && distance <= pos.arrivalRadius
+                    response["pathReachable"] = route != nil || response["groundedAtWaypoint"] as? Bool == true
+                    if route == nil && response["groundedAtWaypoint"] as? Bool != true {
+                        response["issues"] = ["no-waypoint-route"]
+                        try write(response)
+                        history.reset(); decoder.reset(); previousTime = nil; mirrored = false
+                        continue
+                    }
                 }
-            } else { history.reset() }
-            let output = try JSONSerialization.data(withJSONObject: response)
-            FileHandle.standardOutput.write(output + Data([10]))
+                if let input = history.input(row, previousAction: action, now: t, schema: version) {
+                    var values = input
+                    if directional {
+                        mirrored = TraverseReflection.shouldReflect(hint: row.roadHint, at: t, previousTime: previousTime,
+                                                                   mirrored: mirrored, frame: inputFrame)
+                        previousTime = t
+                        if mirrored { values = TraverseReflection.input(input, version: version) }
+                        response["mirrored"] = mirrored
+                        response["frontier"] = row.roadHint?.frontier == true
+                        if let policy {
+                            response["physicalAction"] = try decoder.action(policy: policy, input: input, row: row, route: route).values
+                            response["decoderSampling"] = decoder.sampling
+                            response["hasNavigationPosition"] = scene?.navigationPosition != nil
+                        }
+                    }
+                    response["input"] = values.withUnsafeBytes { Data($0).base64EncodedString() }
+                }
+            } else { history.reset(); decoder.reset(); previousTime = nil; mirrored = false }
+            try write(response)
         }
+    }
+
+    private static func write(_ response: [String: Any]) throws {
+        let output = try JSONSerialization.data(withJSONObject: response)
+        FileHandle.standardOutput.write(output + Data([10]))
     }
 }

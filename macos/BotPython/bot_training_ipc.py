@@ -6,6 +6,29 @@ import os
 import time
 
 
+class UnityStartupWatchdog:
+    """Allow an advancing Unity load to finish within the original job deadline."""
+
+    def __init__(self, started, deadline):
+        self.hard_limit = min(started + 360, deadline)
+        self.last_progress = self.next_check = started
+        self.signature = None
+
+    def limit(self, log, now):
+        if now >= self.next_check:
+            self.next_check = now + 1
+            try:
+                stat = log.stat()
+            except FileNotFoundError:
+                pass
+            else:
+                signature = (stat.st_size, stat.st_mtime_ns)
+                if signature != self.signature:
+                    self.signature = signature
+                    self.last_progress = now
+        return min(self.hard_limit, self.last_progress + 180)
+
+
 @contextmanager
 def exclusive_file_lock(path, *, wait=True, deadline=None):
     """An OS-owned lock that expires with the owning process."""
