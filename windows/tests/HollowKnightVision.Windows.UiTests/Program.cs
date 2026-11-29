@@ -137,6 +137,7 @@ internal static class Program
         HudStencilTests.Run();
         MenuIntegrationTests.Run();
         MenuCalibrationCaptureTests.Run();
+        OfflineMenuCalibrationTests.Run();
         MenuStencilCorpusTests.Run();
         ObjectDetectionIntegrationTests.Run();
         RecentFramesTests.Run();
@@ -152,7 +153,7 @@ internal static class Program
         GpuCaptureTests.RunIfRequested();
         var nativeKeyboard = args.Contains("--input") || Environment.GetEnvironmentVariable("HKV_TEST_NATIVE_KEYBOARD") == "1";
         if (nativeKeyboard) TestBackgroundKeyDelivery();
-        Console.WriteLine($"Windows UI regressions passed: {(nativeKeyboard ? 79 : 78)}");
+        Console.WriteLine($"Windows UI regressions passed: {(nativeKeyboard ? 80 : 79)}");
         Application.Current.Shutdown();
     }
 

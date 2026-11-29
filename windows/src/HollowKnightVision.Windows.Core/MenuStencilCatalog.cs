@@ -37,7 +37,12 @@ public sealed record MenuStencilCatalog(IReadOnlyList<MenuStencilCatalog.Scene> 
         public ImageStencilForegroundMask? IdleMaskFor(string? language) => language is null ? null : IdleForegroundMasks?.GetValueOrDefault(language);
     }
     public sealed record SelectorGeometry(double LeftWidth, double LeftHeight, double LeftGap, double LeftCenterYOffset,
-        double RightWidth, double RightHeight, double RightGap, double RightCenterYOffset);
+        double RightWidth, double RightHeight, double RightGap, double RightCenterYOffset)
+    {
+        internal StencilRect Bounds(StencilRect anchor, bool left) => left
+            ? new(anchor.X - LeftGap - LeftWidth, anchor.MidY + LeftCenterYOffset - LeftHeight / 2, LeftWidth, LeftHeight)
+            : new(anchor.Right + RightGap, anchor.MidY + RightCenterYOffset - RightHeight / 2, RightWidth, RightHeight);
+    }
     public sealed record Option(string ClassIdentifier, string Name, StencilRect Bounds, SelectorGeometry? Geometry,
         PositionedSelector? LeftSelector, PositionedSelector? RightSelector);
     public sealed record Scene(string ContextIdentifier, int ReferenceWidth, int ReferenceHeight, Anchor Probe,
