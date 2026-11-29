@@ -22,10 +22,14 @@ final class VisualReplayArchiveTests: XCTestCase {
     }
 
     func testVisionFrameScheduleUsesBothCaptureGenerationAndTimestamp() throws {
-        let frames = (0..<4).map { index in
-            VisualReplayFrame(index: index, captureTimestamp: 10 + Double(index % 2), capturedAt: 20 + Double(index),
-                captureGeneration: UInt64(index / 2 + 1), solveWidth: 640, width: 640, height: 360,
-                renderedGameFrame: index, fileName: String(format: "%08d.png", index), sha256: "hash", issue: nil)
+        let frames = (0..<4).map { index -> VisualReplayFrame in
+            let captureTimestamp = 10.0 + Double(index % 2)
+            let receiptTimestamp = 20.0 + Double(index)
+            let generation = UInt64(index / 2 + 1)
+            let filename = String(format: "%08d.png", index)
+            return VisualReplayFrame(index: index, captureTimestamp: captureTimestamp, capturedAt: receiptTimestamp,
+                captureGeneration: generation, solveWidth: 640, width: 640, height: 360,
+                renderedGameFrame: index, fileName: filename, sha256: "hash", issue: nil)
         }
         let stages: [VisualReplayStageEvent] = [
             .init(stage: .visionCompleted, captureTimestamp: 10, captureGeneration: 1),
