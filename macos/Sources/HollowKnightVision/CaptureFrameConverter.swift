@@ -6,6 +6,7 @@ import ScreenCaptureKit
 struct ConvertedCaptureFrame {
     let image: CGImage
     let solveWidth: CGFloat
+    var renderedGameFrame: Int? = nil
 }
 
 /// Preserve Core Image color management, gameplay crop, and the 640px output.
@@ -30,7 +31,7 @@ enum CaptureFrameConverter {
     }
 
     static func convert(_ buffer: CVPixelBuffer, info: [SCStreamFrameInfo: Any]?,
-                        context: CIContext) -> ConvertedCaptureFrame? {
+                        context: CIContext, readFrameMarker: Bool = false) -> ConvertedCaptureFrame? {
         let source = CIImage(cvPixelBuffer: buffer)
         let window = source.cropped(to: windowExtent(in: source.extent, info: info))
         let gameplay = GameplayFrameProcessor.croppedGameplay(from: window)
@@ -38,6 +39,7 @@ enum CaptureFrameConverter {
         let extent = CGRect(x: 0, y: 0, width: GameplayFrameProcessor.presentationWidth,
                             height: GameplayFrameProcessor.presentationWidth / GameplayFrameProcessor.aspectRatio)
         guard let image = context.createCGImage(presented, from: extent) else { return nil }
-        return ConvertedCaptureFrame(image: image, solveWidth: gameplay.extent.width)
+        let marker = readFrameMarker ? RenderedFrameMarker.decode(buffer: buffer, window: window.extent) : nil
+        return ConvertedCaptureFrame(image: image, solveWidth: gameplay.extent.width, renderedGameFrame: marker)
     }
 }

@@ -29,7 +29,7 @@ final class BotEvaluationRecorder: @unchecked Sendable {
     init(root: URL = BotModelStore.defaultRoot.appendingPathComponent("evaluations")) { self.root = root }
     var isRecording: Bool { lock.withLock { session != nil } }
     private(set) var lastDirectory: URL?
-    @discardableResult func start(domain: BotDomain, model: BotNativePolicy?, reference: GroundTruthLineDocument) -> Bool {
+    @discardableResult func start(domain: BotDomain, model: BotNativePolicy?, reference: GroundTruthLineDocument, waypoint: AtlasWaypoint? = nil) -> Bool {
         stop()
         let id = UUID(), startedAt = ProcessInfo.processInfo.systemUptime
         let recorder = BotDemonstrationRecorder(rootURL: root.appendingPathComponent(domain.rawValue))
@@ -40,6 +40,10 @@ final class BotEvaluationRecorder: @unchecked Sendable {
             var metadata: [String: Any] = ["kind": "bot-evaluation", "domain": domain.rawValue,
                 "modelName": name,
                 "actionSource": model == nil ? "starter-policy" : "general-policy", "expertDemonstration": false]
+            if let waypoint {
+                metadata["actionSource"] = "waypoint-traverse"
+                metadata["waypoint"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(waypoint))
+            }
             if let model { metadata["modelSHA256"] = model.document.sourceCheckpointSHA256 }
             try JSONSerialization.data(withJSONObject: metadata, options: [.prettyPrinted, .sortedKeys])
                 .write(to: directory.appendingPathComponent("evaluation.json"), options: .atomic)
@@ -50,7 +54,7 @@ final class BotEvaluationRecorder: @unchecked Sendable {
             return true
         } catch { try? recorder.stop(reason: "write-error"); return false }
     }
-    func stop(atlasScore: BotAtlasScore? = nil) {
+    func stop(atlasScore: BotAtlasScore? = nil, reason: String = "user-stop") {
         let prior = lock.withLock { let prior = session; session = nil; return prior }
         guard let prior else { return }
         let now = ProcessInfo.processInfo.systemUptime
@@ -59,7 +63,7 @@ final class BotEvaluationRecorder: @unchecked Sendable {
             try? JSONEncoder().encode(atlasScore).write(to: prior.directory.appendingPathComponent("atlas-score.json"), options: .atomic)
         }
         _ = prior.frames.finish()
-        try? prior.recorder.stop(reason: "user-stop", at: now)
+        try? prior.recorder.stop(reason: reason, at: now)
     }
     func recordSkill(_ plan: BotSkillPlan, choice: BotSkillChoice, context: String, event: String, at time: Double) {
         struct Entry: Encodable {

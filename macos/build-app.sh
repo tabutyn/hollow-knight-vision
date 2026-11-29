@@ -77,6 +77,7 @@ resource_bundle=HollowKnightVision_HollowKnightVision.bundle
 
 cp "$script_dir/Sources/HollowKnightVision/Resources"/notebook-{english,english-NOTICE,hallownest}.txt "$contents_dir/Resources/"
 cp "$script_dir/Sources/HollowKnightVision/Resources"/thinking-{policy,menu}.schema.json "$contents_dir/Resources/"
+cp "$script_dir/Sources/HollowKnightVision/Resources/traverse-batch-202.json" "$contents_dir/Resources/"
 cp "$script_dir/Sources/HollowKnightVision/Resources/playing-policy-inputs.json" "$contents_dir/Resources/"
 cp "$script_dir/Sources/HollowKnightVision/Resources/labeling-contracts.json" \
   "$contents_dir/Resources/labeling-contracts.json"

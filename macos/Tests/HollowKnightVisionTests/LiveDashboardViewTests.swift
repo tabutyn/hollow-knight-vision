@@ -24,7 +24,7 @@ final class LiveDashboardViewTests: XCTestCase {
         XCTAssertEqual(HackerEditingTarget.defaultTarget, .objective)
         XCTAssertTrue(HackerEditingTarget.door.editsTerrain)
         XCTAssertFalse(HackerEditingTarget.objective.editsTerrain)
-        XCTAssertEqual(HackerEditingTarget.allCases.filter(\.editsPaths), [.path, .objective])
+        XCTAssertEqual(HackerEditingTarget.allCases.filter(\.editsPaths), [.path, .objective, .waypoints])
         XCTAssertEqual(AtlasPathConnectionStore.Tool.allCases, [.jump, .doubleJump, .delete])
     }
 

@@ -1,3 +1,4 @@
+import ScreenCaptureKit
 import CoreGraphics
 import CoreImage
 import ImageIO
@@ -583,6 +584,54 @@ final class HackerAtlasTests: XCTestCase {
             integratesAtlas: true
         )))
         XCTAssertNotNil(pipeline.process(atlasFrame))
+    }
+
+    func testWindowedCaptureRepopulatesHackerAfterResetWithExactUnityFrame() throws {
+        let context = CIContext(options: [.useSoftwareRenderer: true])
+        let synchronizer = HackerFrameSynchronizer()
+        let preparer = HackerFramePreparer()
+        let atlas = HackerAtlasPipeline(context: context)
+        // ScreenCaptureKit delivered 640 × 351 drawable pixels on a 640 × 360 surface.
+        // Also exercise a top/left offset and padded stride, as on a scaled Retina window.
+        for (frame, offset) in [(61_471, 0), (61_472, 4)] {
+            synchronizer.reset()
+            preparer.reset()
+            atlas.reset()
+            var storage: CVPixelBuffer?
+            XCTAssertEqual(CVPixelBufferCreate(nil, 640 + 2 * offset, 360 + offset,
+                kCVPixelFormatType_32BGRA, nil, &storage), kCVReturnSuccess)
+            let buffer = try XCTUnwrap(storage)
+            CVPixelBufferLockBaseAddress(buffer, [])
+            let bytes = try XCTUnwrap(CVPixelBufferGetBaseAddress(buffer)).assumingMemoryBound(to: UInt8.self)
+            let stride = CVPixelBufferGetBytesPerRow(buffer)
+            memset(bytes, 160, stride * CVPixelBufferGetHeight(buffer))
+            let checksum = 0x5A ^ (frame & 255) ^ ((frame >> 8) & 255) ^ (frame >> 16)
+            let word = 0xD3 | (frame << 8) | (checksum << 32)
+            for y in 0..<6 {
+                for x in 0..<120 {
+                    let on = (word & (1 << (x / 3))) != 0
+                    let p = (offset + y) * stride + (offset + x) * 4
+                    memset(bytes + p, (on == (y < 3)) ? 255 : 0, 3)
+                    bytes[p + 3] = 255
+                }
+            }
+            CVPixelBufferUnlockBaseAddress(buffer, [])
+            let rect = CGRect(x: Double(offset) / 2, y: Double(offset) / 2, width: 320, height: 175.5)
+            let converted = try XCTUnwrap(CaptureFrameConverter.convert(buffer, info: [
+                .contentRect: rect.dictionaryRepresentation, .scaleFactor: NSNumber(value: 2)
+            ], context: context, readFrameMarker: true))
+            XCTAssertNil(RenderedFrameMarker.decode(converted.image), "The presentation crop removes the sync byte")
+            let marker = try XCTUnwrap(converted.renderedGameFrame)
+            XCTAssertEqual(marker, frame)
+            let shot = HackerCapturedFrame(unityFrame: marker, image: converted.image, capturedAt: 1, integratesAtlas: true)
+            XCTAssertNil(synchronizer.append(capture: shot))
+            let telemetry = sample(frame: Int64(frame), cameraX: 0, scene: "Tutorial_01")
+            let match = try XCTUnwrap(synchronizer.append(sample: telemetry, observedAt: 1))
+            let live = try XCTUnwrap(preparer.process(match))
+            let result = try XCTUnwrap(atlas.process(live))
+            XCTAssertEqual(result.rooms.map(\.sceneName), ["Tutorial_01"])
+            XCTAssertFalse(result.atlasTiles.isEmpty)
+        }
     }
 
     private func match(

@@ -13,6 +13,12 @@ Win32 capture/normalization bootstrap and Windows CI; the feature-complete app i
 still macOS-only. See [WINDOWS_PORT.md](WINDOWS_PORT.md) for the dependency audit
 and ordered port gates.
 
+## Hacker Atlas waypoints
+
+In **Hacker**, choose **Waypoints** in the editing-target menu. Choose **Add waypoint** and click a floor or its raised walk line. Repeat for each destination. Select a flag on the map or choose its number in the waypoint menu. **Move** places the selected flag on another floor in the same room. **Remove** deletes it. Waypoints are saved by scene in game world coordinates and survive Atlas repositioning and app restarts.
+
+With modded gameplay running in that room, choose **Seek**. The Atlas sends the next hop toward the selected floor point to frozen Traverse batch 202. Selecting or moving a waypoint during a seek immediately retargets the motor. The status shows the buttons Traverse presses, a missing route, or grounded arrival. **Stop** releases control. Manual seeking pauses automatic policy dispatch. Each seek records its destination, checkpoint hash, observations, button changes and stop reason in the Hacker bot evaluations.
+
 ## Thinking
 
 Select **Enable Thinking (load local model)** before choosing Normal or Modded.

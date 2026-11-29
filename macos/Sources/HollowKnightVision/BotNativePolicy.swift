@@ -14,9 +14,16 @@ struct BotAction: Equatable, Codable {
     private var extraButtons: InputBridgeButtons?
     static let neutral = try! BotAction(values: [0, 0, 0, 0])
     init(values: [Int]) throws {
-        guard values.count == 4, zip(values, BotObservationContract.actionSizes).allSatisfy({ $0.0 >= 0 && $0.0 < $0.1 })
+        let sizes = values.count == 4 ? BotObservationContract.actionSizes : BotObservationContract.traverseActionSizes
+        guard values.count == sizes.count, zip(values, sizes).allSatisfy({ $0.0 >= 0 && $0.0 < $0.1 })
         else { throw BotRuntimeError.incompatible("Invalid bot action.") }
         self.values = values
+        if values.count > 4 {
+            let abilities: [InputBridgeButtons] = [.actionA, .quickCast, .dash, .superDash, .dreamNail]
+            var extended = InputBridgeButtons()
+            for (pressed, button) in zip(values.dropFirst(4), abilities) where pressed == 1 { extended.insert(button) }
+            extraButtons = extended.isEmpty ? nil : extended
+        }
     }
     init(buttons: InputBridgeButtons) {
         let move = buttons.contains(.left) ? 1 : buttons.contains(.right) ? 2 : 0
@@ -73,6 +80,7 @@ struct BotRuntimePolicyDocument: Codable {
     var atlasPolicy: BotAtlasDirectionPolicy? = nil
     var trainedOnCombat: Bool? = nil
     var inputColumns: [Int]? = nil
+    var traverseInputFrame: TraverseInputFrame? = nil
 }
 
 struct BotNativePolicy {
@@ -81,13 +89,18 @@ struct BotNativePolicy {
         guard let names = BotObservationContract.policyNames(for: document.observationSchemaVersion),
               document.featureNames == names,
               document.historyLength == BotObservationContract.historyLength,
-              document.actionSizes == BotObservationContract.actionSizes,
+              [BotObservationContract.actionSizes, BotObservationContract.traverseActionSizes].contains(document.actionSizes),
               (1...4).contains(document.layers.count)
         else { throw BotRuntimeError.incompatible("The bot model uses a different observation contract.") }
+        if document.traverseInputFrame != nil,
+           ![BotObservationContract.nearestGeometryPolicyVersion, BotObservationContract.cameraVelocityPolicyVersion].contains(document.observationSchemaVersion) ||
+            document.actionSizes != BotObservationContract.traverseActionSizes {
+            throw BotRuntimeError.incompatible("The motor coordinate frame requires nine-control Traverse.")
+        }
         let inputs = try Self.inputWidth(version: document.schemaVersion, columns: document.inputColumns,
                                          rawWidth: names.count * document.historyLength)
         try Self.validate(document.layers, inputs: inputs,
-                          outputs: BotObservationContract.actionSizes.reduce(0, +),
+                          outputs: document.actionSizes.reduce(0, +),
                           maximumWidth: document.observationSchemaVersion == BotObservationContract.landingGeometryPolicyVersion
                             ? 512 + BotLandingGeometry.names.count : 512)
         if let pit = document.pitPolicy {
@@ -221,18 +234,35 @@ struct BotNativePolicy {
     }
 
     static func action(from logits: [Float]) throws -> BotAction {
-        guard logits.count == 10, logits.allSatisfy(\.isFinite) else {
+        let sizes = logits.count == 10 ? BotObservationContract.actionSizes : BotObservationContract.traverseActionSizes
+        guard logits.count == sizes.reduce(0, +), logits.allSatisfy(\.isFinite) else {
             throw BotRuntimeError.incompatible("Invalid bot control scores.")
         }
         var offset = 0
         var values = [Int]()
-        for size in BotObservationContract.actionSizes {
+        for size in sizes {
             var best = 0
             for index in 1..<size where logits[offset + index] > logits[offset + best] { best = index }
             values.append(best)
             offset += size
         }
         return try BotAction(values: values)
+    }
+}
+
+extension BotNativePolicy {
+    /// Frozen native export used in the first-sign replay. Verify the bytes before taking control.
+    static let waypointTraverse = Result<BotNativePolicy, Error> {
+        let resource = "traverse-batch-202"
+        guard let url = Bundle.main.url(forResource: resource, withExtension: "json")
+                ?? Bundle.module.url(forResource: resource, withExtension: "json") else {
+            throw BotRuntimeError.incompatible("Traverse batch 202 is missing.")
+        }
+        let data = try Data(contentsOf: url)
+        guard sha256(data) == "a1faf409d952c267207cb92b8eba078d79136da0bca1ee3429dc55b776445285" else {
+            throw BotRuntimeError.incompatible("Traverse batch 202 failed verification.")
+        }
+        return try BotNativePolicy(document: JSONDecoder().decode(BotRuntimePolicyDocument.self, from: data))
     }
 }
 
@@ -243,8 +273,21 @@ struct BotObservationHistory {
     private var generation: UInt64?
     private var roomID: Int?
     private var timestamp: Double?
+    private var cameraSample: (pose: BotBlockadePose, time: Double)?
 
-    mutating func reset() { history = []; generation = nil; roomID = nil; timestamp = nil }
+    mutating func reset() { history = []; generation = nil; roomID = nil; timestamp = nil; cameraSample = nil }
+
+    private mutating func cameraVelocity(_ row: BotObservation, continuous: Bool) -> [Float] {
+        let previous = cameraSample
+        cameraSample = row.blockadePose.flatMap { $0.valid ? ($0, row.captureTimestamp) : nil }
+        guard continuous, let current = cameraSample, let previous,
+              current.pose.space == previous.pose.space,
+              abs(current.pose.width / previous.pose.width - 1) < 0.01 else { return [0, 0] }
+        let dt = current.time - previous.time
+        guard dt > 0, dt <= BotObservationContract.maximumCaptureAge else { return [0, 0] }
+        let length = current.pose.width * dt
+        return [current.pose.x - previous.pose.x, current.pose.y - previous.pose.y].map { Float(min(4, max(-4, $0 / length))) }
+    }
 
     mutating func input(_ observation: BotObservation, previousAction: BotAction, now: Double,
                         schema: Int, maskedKnightDeadline: Double? = nil) -> [Float]? {
@@ -325,7 +368,7 @@ struct BotObservationHistory {
             let markings = BotCompactMarkings.features(observation.screenTerrain,
                     knightX: observation.features[0], knightY: observation.features[1], version: compactGeometryVersion)
             values += markings
-            if compactGeometryVersion >= BotObservationContract.groundContactPolicyVersion {
+            if [BotObservationContract.groundContactPolicyVersion, BotObservationContract.landingGeometryPolicyVersion].contains(compactGeometryVersion) {
                 values.append(observation.grounded.map { $0 ? 1 : -1 } ?? 0)
             }
             if compactGeometryVersion == BotObservationContract.landingGeometryPolicyVersion {
@@ -333,6 +376,9 @@ struct BotObservationHistory {
                     ? $0.suffix(BotLandingGeometry.names.count) : nil }
                 values += BotLandingGeometry.features(markings: markings, height: values[3],
                                                        grounded: observation.grounded, previous: prior)
+            }
+            if compactGeometryVersion == BotObservationContract.cameraVelocityPolicyVersion {
+                values += cameraVelocity(observation, continuous: continuous)
             }
         }
         history.append(values)

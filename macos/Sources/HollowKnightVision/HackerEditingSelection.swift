@@ -6,13 +6,14 @@ enum HackerEditingTarget: String, CaseIterable, Identifiable {
     case rooms = "Rooms"
     case path = "Path"
     case objective = "Objective"
+    case waypoints = "Waypoints"
     var id: Self { self }
 }
 
 extension HackerEditingTarget {
     static let defaultTarget: Self = .objective
     var editsTerrain: Bool { self != .rooms && !editsPaths }
-    var editsPaths: Bool { self == .path || self == .objective }
+    var editsPaths: Bool { self == .path || self == .objective || self == .waypoints }
 }
 
 import CoreGraphics
