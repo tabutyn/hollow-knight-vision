@@ -104,6 +104,10 @@ struct LiveAtlasPathFrameEvidence {
 }
 
 enum PathRecordingPresentationPolicy {
+    static func showsReplay(workspace: DashboardWorkspace, mode: HollowKnightRuntimeMode, active: Bool) -> Bool {
+        mode == .modded && (active || workspace == .gameplay || workspace == .hacker)
+    }
+
     static func showsControl(
         workspace: DashboardWorkspace,
         recognizedContext: String?
@@ -1910,10 +1914,11 @@ struct DashboardView: View {
                 Image(systemName: "exclamationmark.triangle.fill")
                     .foregroundStyle(.red).help(labelingSaveError)
             }
-            if model.gameMode == .modded && (model.isPathPlaybackActive || PathRecordingPresentationPolicy.showsControl(
-                workspace: workspace, recognizedContext: model.liveGameStatus
-            )) {
-                pathRecordingButton
+            if PathRecordingPresentationPolicy.showsReplay(workspace: workspace, mode: model.gameMode,
+                                                          active: model.isPathPlaybackActive) {
+                if PathRecordingPresentationPolicy.showsControl(workspace: workspace, recognizedContext: model.liveGameStatus) {
+                    pathRecordingButton
+                }
                 Button(model.isPathPlaybackActive ? "Stop Replay" : "Replay…") {
                     if model.isPathPlaybackActive { model.togglePathRecording() }
                     else { model.chooseAndReplayPath() }

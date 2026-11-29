@@ -111,6 +111,11 @@ final class LiveDashboardViewTests: XCTestCase {
     }
 
     func testPathRecordingShortcutIsAvailableInGameplayAndHacker() {
+        XCTAssertTrue(PathRecordingPresentationPolicy.showsReplay(workspace: .gameplay, mode: .modded, active: false))
+        XCTAssertTrue(PathRecordingPresentationPolicy.showsReplay(workspace: .hacker, mode: .modded, active: false))
+        XCTAssertFalse(PathRecordingPresentationPolicy.showsReplay(workspace: .gameplay, mode: .normal, active: false))
+        XCTAssertFalse(PathRecordingPresentationPolicy.showsReplay(workspace: .label, mode: .modded, active: false))
+        XCTAssertTrue(PathRecordingPresentationPolicy.showsReplay(workspace: .label, mode: .modded, active: true))
         XCTAssertTrue(PathRecordingPresentationPolicy.showsControl(
             workspace: .gameplay,
             recognizedContext: "Gameplay"
