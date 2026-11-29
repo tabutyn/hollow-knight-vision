@@ -66,6 +66,8 @@ final class AtlasPathMap {
         var pathBounds = CGRect.null
         var navigation = AtlasPathNavigation()
         var exploration = AtlasPathNavigation()
+        var waypointNavigation = AtlasPathNavigation()
+        var waypointID: UUID?
         var usesDefaultObjective = true
         var lastPose: (feet: PathPoint, grounded: Bool?, width: CGFloat, time: Double)?
         var revision = 0
@@ -137,6 +139,7 @@ final class AtlasPathMap {
 
     func interrupt(room: String) {
         rooms[room]?.lastPose = nil
+        rooms[room]?.waypointNavigation.interrupt()
         rooms[room]?.navigation.interrupt()
         rooms[room]?.exploration.interrupt()
     }
@@ -482,6 +485,7 @@ final class AtlasPathMap {
             r.evidenceSpace = space
             r.dirty = true
             r.navigation.interrupt()
+            r.waypointNavigation.interrupt()
             r.exploration.interrupt()
         }
         func span(_ f: BotTerrainSegment) -> PathPlatform? {
@@ -549,11 +553,15 @@ final class AtlasPathMap {
         room: String, camera: CGPoint, width: CGFloat, row: inout BotObservation,
         geometry: BotScreenTerrain? = nil, walked: [PathPlatform]? = nil, observedFloorEdges: [BotTerrainSegment] = [],
         contactWall: BotWallSegment? = nil, handoffSeams: [PathPlatform] = [], space: String = "",
-        grounded: Bool? = nil, trackPosition: Bool = true, replaceFrame: Bool = false
+        grounded: Bool? = nil, trackPosition: Bool = true, replaceFrame: Bool = false, waypoint: AtlasWaypoint? = nil
     ) {
         guard (1...32768).contains(width), PathPoint.supports(camera), row.features.count >= 5 else { return }
         row.atlasPathVersion = 1
         let r = state(room)
+        if r.waypointID != waypoint?.id {
+            r.waypointNavigation = AtlasPathNavigation()
+            r.waypointID = waypoint?.id
+        }
         if handoffSeams != r.handoffSeams { r.handoffSeams = handoffSeams; r.dirty = true }
         let f = row.features
         let measured = f[4] > 0 && row.knightPrediction == nil
@@ -595,6 +603,7 @@ final class AtlasPathMap {
         else {
             r.lastPose = nil
             r.navigation.interrupt()
+            r.waypointNavigation.interrupt()
             r.exploration.interrupt()
             return
         }
@@ -606,6 +615,7 @@ final class AtlasPathMap {
         guard PathPoint.supports(position) else {
             r.lastPose = nil
             r.navigation.interrupt()
+            r.waypointNavigation.interrupt()
             r.exploration.interrupt()
             return
         }
@@ -641,6 +651,30 @@ final class AtlasPathMap {
                 x: Int(floor(CGFloat(p.x) / cell)),
                 y: Int(floor(CGFloat(p.y - g.knightHeight) / cell)))
             return r.visible.contains(index) || r.archiveCoverage?.registered(index) == true
+        }
+        if let waypoint, let calibration = r.calibration, waypoint.scene == calibration.scene {
+            guard measured, trackPosition, var scene = row.policyScene else { return }
+            let local = calibration.local(waypoint.world)
+            guard PathPoint.supports(local) else { return }
+            let ground = PathPoint(local)
+            let goal = PathPoint(ground.x, ground.y + g.knightHeight)
+            scene.navigationPosition = .init(chart: room, feet: feet, arrivalRadius: max(3, g.knightWidth / 2))
+            let stroke = g.nearestStroke(goal, within: 1, walkOnly: true)
+            scene.manualWaypoint = .init(point: waypoint, ground: ground, hasFloor: stroke != nil)
+            scene.routes = []
+            // A saved floor can disappear after terrain edits. Never seek a nearby replacement.
+            if let stroke {
+                let onWalk = stroke.closest(goal)
+                if r.waypointNavigation.objective != onWalk { r.waypointNavigation.setObjective(onWalk) }
+                (row.roadHint, row.pathProgress) = r.waypointNavigation.observe(g, feet: feet, viewWidth: width,
+                    timestamp: row.captureTimestamp, measured: true, grounded: grounded)
+                row.pathAlignment = r.waypointNavigation.alignment
+                if let hint = row.roadHint, hint.dx != 0 || hint.dy != 0, let next = r.waypointNavigation.next {
+                    scene.routes = [.init(chart: room, goal: onWalk, waypoint: next, hint: hint)]
+                }
+            } else { r.waypointNavigation.setObjective(nil); row.roadHint = nil }
+            row.policyScene = scene
+            return
         }
         (row.roadHint, row.pathProgress) = r.navigation.observe(
             g, feet: feet, viewWidth: width,
@@ -730,7 +764,8 @@ final class AtlasPathMap {
             }
             return result
         }
-        if let target = r.navigation.objective {
+        let navigation = r.waypointID == nil ? r.navigation : r.waypointNavigation
+        if let target = navigation.objective {
             let size = max(4, g.knightWidth / 2)
             lines.append(
                 stroke(
@@ -741,11 +776,11 @@ final class AtlasPathMap {
                     .init(target.x, target.y - size), .init(target.x, target.y + size), kind: .atlasPathObjective,
                     offset: offset))
         }
-        let route = r.navigation.selectedRoute
+        let route = navigation.selectedRoute
         for (a, b) in zip(route, route.dropFirst()) {
             lines.append(stroke(a, b, kind: .atlasPathObjective, offset: offset))
         }
-        if let p = r.navigation.current, let n = r.navigation.next, p != n {
+        if let p = navigation.current, let n = navigation.next, p != n {
             lines.append(stroke(p, n, kind: .atlasPathObjective, offset: offset))
             let length = min(max(3, g.knightWidth / 2), p.distance(n))
             let dx = (n.x - p.x).signum()

@@ -13,7 +13,7 @@ from unittest.mock import patch
 import numpy as np
 import torch
 
-from hacker_gym import EpisodeScore, HackerGym, buttons
+from hacker_gym import EpisodeScore, HackerGym, at_requested_start, buttons, ground_start_request
 from bot_training_ipc import exclusive_file_lock
 from gym_authored_route import AuthoredRoute, PitJumpPractice, RoutePractice, Surface, connected_pit_exits
 from gym_blockade_response import confirmed_strikes, learn_blockade_response, learn_climb_response, opened_barriers, route_strike_edges, save_wall_strikes, stalled_strikes
@@ -39,6 +39,74 @@ def frame(x=34.5, y=11.4, **changes):
 
 
 class HackerGymTests(unittest.TestCase):
+    def test_held_jump_cost_requires_continuous_ground_contact_and_a_vertically_still_camera(self):
+        def sample(n, dy=0, grounded=True, camera=True):
+            return frame(step=n, ticks=n*6, cameraAvailable=camera, cameraX=n, cameraY=dy,
+                         pixelsPerWorldUnitX=20, pixelsPerWorldUnitY=20, projectionPixelWidth=640,
+                         projectionPixelHeight=360, grounded=grounded)
+        score = EpisodeScore(sample(0))
+        for i in range(1, 6):
+            score.advance(sample(i), jump_down=True)
+            self.assertEqual(score.jump_hold_cost, 0)
+        score.advance(sample(6), jump_down=True)
+        self.assertAlmostEqual(score.jump_hold_cost, .15)
+        score.advance(sample(7, 1), jump_down=True)
+        self.assertEqual(score.jump_hold_cost, 0)
+        for i in range(8, 18):
+            score.advance(sample(i, 1, grounded=False), jump_down=True)
+        for i in range(18, 26):
+            score.advance(sample(i, camera=False), jump_down=True)
+        self.assertEqual(score.held_jump_flat_decisions, 1)
+        score.advance(sample(26), jump_down=False)
+        for i in range(27, 32):
+            score.advance(sample(i), jump_down=True)
+        self.assertEqual(score.held_jump_flat_decisions, 1)
+        self.assertEqual(score.metrics()["longestFlatJumpTicks"], 30)
+
+    def test_traverse_buttons_include_independent_abilities(self):
+        self.assertEqual(buttons([2, 1, 1, 1]), 2 | 8 | 32 | 64)
+        for index, bit in enumerate((16, 512, 1024, 2048, 4096)):
+            action = [0] * 9
+            action[4 + index] = 1
+            self.assertEqual(buttons(action), bit)
+        self.assertEqual(buttons([2, 1, 1, 1, 1, 1, 1, 1, 1]), 2 | 8 | 32 | 64 | 16 | 512 | 1024 | 2048 | 4096)
+
+    def test_mirrored_traverse_sends_physical_direction_back_to_history(self):
+        with TemporaryDirectory() as directory:
+            env = HackerGym(game="game", vision="vision", labels="labels", version=14,
+                            traverse_controls=True, traverse_frame=True)
+            env.directory, env.episode = Path(directory), "run"
+            env.last_frame = frame(step=0, ticks=0)
+            env.score = EpisodeScore(env.last_frame)
+            env.ended, env.usable, env.missing_steps, env.issues = False, True, 0, []
+            env.mirrored = True
+            canonical = np.array([2, 1, 0, 1, 0, 1, 0, 1, 0])
+            physical = [1, 1, 0, 1, 0, 1, 0, 1, 0]
+            next_frame = frame(step=1, ticks=6)
+            with patch.object(env, "_receive", return_value=next_frame), patch.object(env, "_encode") as encode:
+                _, _, _, _, info = env.step(canonical)
+            encode.assert_called_once_with(next_frame, physical)
+            self.assertEqual(info["applied"], physical)
+            self.assertEqual(json.loads((env.directory / "request.json").read_text())["buttons"], buttons(physical))
+            self.assertEqual(canonical[0], 2)
+
+    def test_alternate_start_requires_physical_confirmation_and_cannot_enter_a_holdout(self):
+        site = {"x": 130, "floorY": 22, "wallSide": "left"}
+        evidence = {"requestedX": 130, "requestedFloorY": 22, "x": 130.25, "y": 23.41,
+                    "floorY": 22.03, "wallSide": "left", "wallGap": .64, "bodyClear": True}
+        reply = {"heroX": 130.25, "heroY": 23.41, "groundStart": evidence}
+        self.assertTrue(at_requested_start(reply, site))
+        self.assertFalse(at_requested_start(reply, None))
+        for changes in ({"wallGap": 0}, {"wallSide": "right"}, {"floorY": 26}, {"bodyClear": False}):
+            self.assertFalse(at_requested_start(dict(reply, groundStart=evidence | changes), site))
+        for invalid in ({"x": True, "floorY": 1}, {"x": float("nan"), "floorY": 1}, site | {"wallSide": "up"}):
+            with self.assertRaises(ValueError):
+                ground_start_request(invalid)
+        env = HackerGym(game="game", vision="vision", labels="labels", version=14)
+        with patch.object(env, "_launch_episode") as launch, self.assertRaisesRegex(ValueError, "training seeds"):
+            env.reset(seed=2_000_000, options={"ground_start": site})
+        launch.assert_not_called()
+
     def test_resume_resolves_domain_private_and_legacy_model_paths(self):
         with TemporaryDirectory() as temporary:
             root = Path(temporary)

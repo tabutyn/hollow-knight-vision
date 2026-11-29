@@ -16,6 +16,8 @@
     <Compile Include="../src/SceneMaskCheckpoint.cs" />
     <Compile Include="../src/ControlledFrame.cs" Link="ControlledFrame.cs" />
     <Compile Include="../src/Protocol.cs" />
+    <Compile Include="../src/GymWaypointArrival.cs" />
+    <Compile Include="../src/GymRequestInbox.cs" />
     <Compile Include="../src/Mod.EnemyOutcomes.cs" />
     <Compile Include="../src/RoomResetProgress.cs" />
     <Compile Include="../src/LocalInputServer.cs" />

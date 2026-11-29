@@ -23,8 +23,11 @@ import uuid
 SCHEMA_VERSION = 14
 GROUND_CONTACT_POLICY_VERSION = 15
 LANDING_GEOMETRY_POLICY_VERSION = 16
+CAMERA_VELOCITY_POLICY_VERSION = 17
 HISTORY_LENGTH = 4
 ACTION_SIZES = [3, 3, 2, 2]
+TRAVERSE_ACTION_SIZES = ACTION_SIZES + [2] * 5
+TRAVERSE_ABILITY_BITS = (16, 512, 1024, 2048, 4096)
 HELD_ATTACK_COST = 0.05
 SUPPORTED = {"left", "right", "up", "down", "z", "x"}
 SKILL_BUTTONS = ("a", "quickCast", "dash", "superDash", "dreamNail", "inventory", "pause")
@@ -81,11 +84,30 @@ RECORDING_SCHEMAS = {1: LEGACY_FEATURE_NAMES, 2: RECORDING_FEATURE_NAMES}
 SCHEMAS = {**RECORDING_SCHEMAS, 3: SCREEN_FEATURE_NAMES, 4: BLOCKADE_FEATURE_NAMES, 5: GEO_FEATURE_NAMES, 6: FRONTIER_NAMES, 7: ATLAS_MAP_NAMES, 8: ROAD_FEATURE_NAMES, 9: PICKUP_NAMES, 10: COCOON_NAMES, 11: DOOR_FEATURE_NAMES, 12: SHARED_PATH_NAMES, 13: [SHARED_PATH_NAMES[i] for i in COMPACT_SCALAR_INDICES] + LEGACY_MARKING_NAMES, SCHEMA_VERSION: FEATURE_NAMES}
 SCHEMAS[GROUND_CONTACT_POLICY_VERSION] = FEATURE_NAMES + ["knight_ground_contact"]
 SCHEMAS[LANDING_GEOMETRY_POLICY_VERSION] = SCHEMAS[GROUND_CONTACT_POLICY_VERSION] + LANDING_NAMES
+SCHEMAS[CAMERA_VELOCITY_POLICY_VERSION] = FEATURE_NAMES + ["camera_vx", "camera_vy"]
 COMPACT_POLICY_WIDTHS = frozenset(len(names) for names in SCHEMAS.values() if "marking_0_start_dx" in names)
 
 
 def finite_number(value):
     return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+
+
+def camera_motion(current, previous):
+    """Measured bottom-left camera motion in viewport widths per second, positive right/up."""
+    if current is None or previous is None:
+        return None
+    pose, now = current
+    old, before = previous
+    if not isinstance(pose, dict) or not isinstance(old, dict) or not pose.get("space") or old.get("space") != pose["space"]:
+        return None
+    if not all(finite_number(p.get(k)) for p in (old, pose) for k in ("width", "x", "y")):
+        return None
+    if not finite_number(now) or not finite_number(before) or not 0 < now - before <= .35:
+        return None
+    if min(old["width"], pose["width"]) <= 0 or abs(pose["width"] / old["width"] - 1) >= .01:
+        return None
+    span = pose["width"] * (now - before)
+    return [max(-4, min(4, (pose[k] - old[k]) / span)) for k in ("x", "y")]
 
 
 def atlas_features(view):
@@ -381,6 +403,7 @@ def examples(manifest, observations, inputs, action_delay=0.0, *, compact=False,
     history = deque(maxlen=HISTORY_LENGTH)
     previous = None
     segment = -1
+    previous_camera = None
     rejected = Counter()
     rows = []
     atlas_views = []
@@ -478,7 +501,7 @@ def examples(manifest, observations, inputs, action_delay=0.0, *, compact=False,
         features.extend(object_features(observation, "geoCaches"))
         view = observation.get("atlasView")
         features.extend(atlas_features(view))
-        shared_path = observation.get("hackerPathVersion") == 1
+        shared_path = observation.get("hackerPathVersion") == 1 or observation.get("visualPathVersion") == 1
         progress = observation.get("pathProgress")
         alignment = observation.get("pathAlignment") if shared_path else None
         # Retain route guidance across short occlusions, even when the
@@ -512,12 +535,16 @@ def examples(manifest, observations, inputs, action_delay=0.0, *, compact=False,
             assert len(features) == len(COMPACT_SCALAR_INDICES)
             markings = encode_markings(geometry, features[0], features[1], version=policy_version)
             features += markings
-            if policy_version >= GROUND_CONTACT_POLICY_VERSION:
+            if policy_version in (GROUND_CONTACT_POLICY_VERSION, LANDING_GEOMETRY_POLICY_VERSION):
                 grounded = observation.get("grounded")
                 features.append(1 if grounded is True else -1 if grounded is False else 0)
             if policy_version == LANDING_GEOMETRY_POLICY_VERSION:
                 prior_landing = history[-1][-len(LANDING_NAMES):] if history else None
                 features += landing_features(markings, features[3], grounded, prior_landing)
+            if policy_version == CAMERA_VELOCITY_POLICY_VERSION:
+                current_camera = observation.get("blockadePose"), observation.get("captureTimestamp")
+                features += camera_motion(current_camera, None if boundary else previous_camera) or [0, 0]
+                previous_camera = current_camera
         else:
             features = features[:width]
             if policy_version < 4: features[13:16] = [0, 0, 0]
@@ -744,7 +771,10 @@ def recover_exit_path(executable, path, replay_root, labels, connections, object
 
 
 def collect(root, action_delay=0.0, wall_evidence=None, *, compact=False, blockade_evidence=None, paired_root=None,
-            path_extractor=None, exit_path_evidence=None, policy_version=SCHEMA_VERSION, skill_controls=False):
+            path_extractor=None, exit_path_evidence=None, policy_version=SCHEMA_VERSION, skill_controls=False, traverse_controls=False):
+    if traverse_controls and skill_controls:
+        raise ValueError("Choose one action layout")
+    skill_controls = skill_controls or traverse_controls
     paths = session_paths(root)
     if not paths:
         raise ValueError(f"No demonstration sessions in {root}")
@@ -758,15 +788,18 @@ def collect(root, action_delay=0.0, wall_evidence=None, *, compact=False, blocka
                 raise ValueError("Policy evaluations are not expert demonstrations")
             marking_recovery = recover_recorded_spikes(path, manifest, observations) if policy_version >= 13 else {}
             evidence_file = None
-            if exit_path_evidence:
+            screen_motor = traverse_controls and manifest.get("botDomain") == "gameplay"
+            if screen_motor and any(o.get("hackerPathVersion") == 1 for o in observations):
+                raise ValueError("This Gameplay clip used receiver navigation instead of visual navigation")
+            if exit_path_evidence and not screen_motor:
                 evidence_file = Path(exit_path_evidence) / (path.name + ".json")
                 if evidence_file.is_file():
                     apply_exit_path_evidence(json.loads(evidence_file.read_text()), path, manifest, observations)
-            if (path_extractor and not (evidence_file and evidence_file.is_file())
+            if (path_extractor and not screen_motor and not (evidence_file and evidence_file.is_file())
                     and not any(o.get("hackerPathVersion") == 1 for o in observations)
                     and any(o.get("atlasPathVersion") != 1 for o in observations)):
                 reconstruct_recorded_paths(path_extractor, path, observations)
-            if manifest.get("pairedClipID"):
+            if not screen_motor and manifest.get("pairedClipID"):
                 paired_id = str(uuid.UUID(manifest["pairedClipID"]))
                 partner = Path(paired_root or path.parent) / ("demo-" + paired_id)
                 if (partner / "events.jsonl").is_file():
@@ -790,6 +823,9 @@ def collect(root, action_delay=0.0, wall_evidence=None, *, compact=False, blocka
                 if evidence_path.exists():
                     apply_recovered_walls(evidence_path, path, manifest, observations)
             rows, rejected = examples(manifest, observations, inputs, action_delay, compact=compact, policy_version=policy_version, skill_controls=skill_controls)
+            if traverse_controls:
+                # Menu controls belong to the menu interpreter, not the Traverse motor.
+                rows = [dict(row, action=row["action"][:9]) for row in rows if not any(row["action"][9:])]
         except (OSError, ValueError) as error:
             # Active/failed/corrupt recordings are reported, never silently trained.
             skipped.append({"path": str(path), "error": str(error)})
@@ -811,8 +847,8 @@ def collect(root, action_delay=0.0, wall_evidence=None, *, compact=False, blocka
                         "sha256": hashes})
         all_rows.extend(rows)
     return all_rows, {"schemaVersion": policy_version, "featureCount": len(SCHEMAS[policy_version]),
-                      "historyLength": HISTORY_LENGTH, "actionSizes": ACTION_SIZES + ([2] * len(SKILL_BUTTONS) if skill_controls else []),
-                      **({"skillButtons": list(SKILL_BUTTONS)} if skill_controls else {}),
+                      "historyLength": HISTORY_LENGTH, "actionSizes": TRAVERSE_ACTION_SIZES if traverse_controls else ACTION_SIZES + ([2] * len(SKILL_BUTTONS) if skill_controls else []),
+                      **({"skillButtons": list(SKILL_BUTTONS[:5] if traverse_controls else SKILL_BUTTONS)} if skill_controls else {}),
                       "actionDelay": action_delay, "examples": len(all_rows),
                       "sessions": reports, "skipped": skipped}
 
@@ -847,6 +883,7 @@ def main(argv=None):
     parser.add_argument("--exit-path-labels", type=Path)
     parser.add_argument("--exit-path-connections", type=Path)
     parser.add_argument("--exit-path-objective", type=float, nargs=2, metavar=("X", "Y"))
+    parser.add_argument("--traverse-controls", action="store_true", help="Export the nine motor control heads from extended gameplay clips")
     parser.add_argument("--skill-controls", action="store_true", help="Include held/tapped ability and menu buttons as additional binary labels")
     args = parser.parse_args(argv)
     reconstruct = [args.exit_path_replay_root, args.exit_path_labels, args.exit_path_connections, args.exit_path_objective]
@@ -858,7 +895,7 @@ def main(argv=None):
                               args.exit_path_connections, args.exit_path_objective,
                               args.exit_path_evidence / (path.name + ".json"))
     rows, report = collect(args.root, args.action_delay, args.wall_evidence, compact=True, blockade_evidence=args.blockade_evidence,
-                           paired_root=args.paired_root, path_extractor=args.path_extractor, exit_path_evidence=args.exit_path_evidence, policy_version=args.policy_version, skill_controls=args.skill_controls)
+                           paired_root=args.paired_root, path_extractor=args.path_extractor, exit_path_evidence=args.exit_path_evidence, policy_version=args.policy_version, skill_controls=args.skill_controls, traverse_controls=args.traverse_controls)
     if args.command == "export":
         if not args.output or args.output.suffix != ".npz":
             parser.error("export requires --output ending in .npz")

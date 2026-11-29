@@ -301,7 +301,9 @@ final class LiveCaptureModel: NSObject, ObservableObject, @unchecked Sendable {
         hackerPaths.setAuthored(room: key, calibration: calibration, document: document)
         let center = calibration.local(camera.cameraWorld)
         let local = CGPoint(x: center.x - camera.frameSize.width / 2, y: center.y - camera.frameSize.height / 2)
-        hackerPaths.observe(room: key, camera: local, width: camera.frameSize.width, row: &result, grounded: match.sample.grounded)
+        let seek = botPlayer.waypointSeek
+        hackerPaths.observe(room: key, camera: local, width: camera.frameSize.width, row: &result, grounded: match.sample.grounded,
+                            waypoint: seek?.chart == key ? seek?.point : nil)
         sharedPathResults.append((row.generation, row.captureTimestamp, result))
         if sharedPathResults.count > 60 { sharedPathResults.removeFirst(sharedPathResults.count - 60) }
         return result
@@ -865,7 +867,7 @@ final class LiveCaptureModel: NSObject, ObservableObject, @unchecked Sendable {
             end: { [weak self] sessionID in self?.gameControlForwarder.endBotControl(sessionID: sessionID) }
         )
         botPlayer.onStarted = { [weak self] domain, policy in
-            guard let self, self.botEvaluation.start(domain: domain, model: policy, reference: self.botHumanGround.snapshot) else { return false }
+            guard let self, self.botEvaluation.start(domain: domain, model: policy, reference: self.botHumanGround.snapshot, waypoint: self.botPlayer.waypointSeek?.point) else { return false }
             self.gameControlForwarder.setRenderFrameMarkerEnabled(true)
             return true
         }
@@ -880,7 +882,8 @@ final class LiveCaptureModel: NSObject, ObservableObject, @unchecked Sendable {
         botPlayer.onActionApplied = { [weak self] action, time in self?.botEvaluation.action(action, at: time) }
         botPlayer.onStopped = { [weak self] in
             guard let self else { return }
-            self.botEvaluation.stop(atlasScore: self.botPlayer.atlasScore)
+            self.botEvaluation.stop(atlasScore: self.botPlayer.atlasScore,
+                                    reason: self.botPlayer.waypointSeek == nil ? "user-stop" : self.botPlayer.status)
             self.restoreRenderFrameMarkerPolicy()
         }
         botDemo.configure(
@@ -2174,7 +2177,8 @@ final class LiveCaptureModel: NSObject, ObservableObject, @unchecked Sendable {
             semanticGroundTuning = input.semanticTuning
         }
         sampleQueue.sync {
-            stageConvertedFrame(ConvertedCaptureFrame(image: image, solveWidth: CGFloat(record.solveWidth)),
+            stageConvertedFrame(ConvertedCaptureFrame(image: image, solveWidth: CGFloat(record.solveWidth),
+                                                       renderedGameFrame: record.renderedGameFrame),
                 timestamp: record.captureTimestamp, capturedAt: record.capturedAt)
         }
         // One bounded serial schedule; no wall-clock race decides which image
@@ -3317,6 +3321,9 @@ final class LiveCaptureModel: NSObject, ObservableObject, @unchecked Sendable {
         hackerPresentationQueue.sync {}
         hackerAtlasQueue.sync {}
         if active {
+            hackerLiveImage = nil
+            hackerLiveBounds = .zero
+            hackerCameraTransform = nil
             hackerStateLock.lock()
             if hackerGeneration == generation { hackerWorkspaceActive = true }
             hackerStateLock.unlock()
@@ -4262,10 +4269,16 @@ extension LiveCaptureModel: SCStreamOutput, SCStreamDelegate {
         autoreleasepool { stageFrame(pixelBuffer, info: info, timestamp: timestamp, capturedAt: capturedAt) }
     }
 
+    private var readsFrameMarker: Bool {
+        canUseHacker || RenderedFrameMarker.enabled || inputPathRecorder.isRecording
+            || botEvaluation.isRecording || playbackDivergenceMonitor.isAcceptingSamples
+    }
+
     private func stageFrame(_ pixelBuffer: CVPixelBuffer, info: [SCStreamFrameInfo: Any]?,
                             timestamp: Double, capturedAt: TimeInterval) {
         guard !capturedFrameStateLock.withLock({ captureProcessingPaused || playbackPreparationCapturePaused }) else { return }
-        guard let converted = CaptureFrameConverter.convert(pixelBuffer, info: info, context: poseImageContext) else { return }
+        guard let converted = CaptureFrameConverter.convert(pixelBuffer, info: info, context: poseImageContext,
+                                                          readFrameMarker: readsFrameMarker) else { return }
         stageConvertedFrame(converted, timestamp: timestamp, capturedAt: capturedAt)
     }
 
@@ -4299,9 +4312,7 @@ extension LiveCaptureModel: SCStreamOutput, SCStreamDelegate {
         let transitionDecision = transitionFrameGate.observe(signalProfile)
         sampleFrameCount += 1
         let hackerActive = isHackerWorkspaceActive()
-        let renderedGameFrame = canUseHacker || RenderedFrameMarker.enabled
-            || inputPathRecorder.isRecording || botEvaluation.isRecording || playbackDivergenceMonitor.isAcceptingSamples
-            ? RenderedFrameMarker.decode(frame) : nil
+        let renderedGameFrame = converted.renderedGameFrame ?? (readsFrameMarker ? RenderedFrameMarker.decode(frame) : nil)
         inputPathRecorder.recordVisualFrame(frame, captureTimestamp: timestamp,
             capturedAt: capturedAt, captureGeneration: sampleGeneration,
             solveWidth: Double(converted.solveWidth), renderedGameFrame: renderedGameFrame)

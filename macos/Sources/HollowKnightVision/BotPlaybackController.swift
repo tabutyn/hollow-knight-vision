@@ -45,6 +45,13 @@ final class BotPlaybackController: ObservableObject {
         guard case .traverse(let route)? = maneuver?.choice.binding?.target else { return nil }
         return route
     }
+    struct WaypointSeek {
+        let point: AtlasWaypoint
+        let chart: String
+        let generation: UInt64
+    }
+    @Published private(set) var waypointSeek: WaypointSeek?
+    private var traverseDecoder = BotTraverseDecoder()
     private var learnedSkill: BotLearnedSkill?
     private var starter: BotSkillInputLayout?
     private var starterHistory = BotObservationHistory()
@@ -57,7 +64,7 @@ final class BotPlaybackController: ObservableObject {
 
     /// A response is consumed once, on arrival. It never arms a later key press.
     func dispatch(_ plan: BotSkillPlan, context: String, generation: UInt64, domain: BotDomain) -> String {
-        guard automaticPoliciesEnabled else { return "Automatic policies paused." }
+        guard automaticPoliciesEnabled, waypointSeek == nil else { return "Automatic policies paused." }
         guard !plan.choices.isEmpty else { return "Model abstained." }
         guard let sight = skillSight(), sight.generation == generation, sight.context == context,
               (0...0.45).contains(now() - sight.capturedAt), let choice = plan.choose(sight) else {
@@ -166,7 +173,7 @@ final class BotPlaybackController: ObservableObject {
         var result: [String: Any] = ["humanTerrainDecisions": humanTerrainDecisionCount,
             "nonNeutralDecisions": nonNeutralDecisionCount, "hackerKnightDecisions": hackerKnightDecisionCount,
             "predictedKnightDecisions": predictedKnightDecisionCount,
-            "actionSource": skillDecisionCount == 0 ? "general-policy" : "skill-plan",
+            "actionSource": waypointSeek != nil ? "waypoint-traverse" : (skillDecisionCount == 0 ? "general-policy" : "skill-plan"),
             "policyDecisions": decisionCount, "skillDecisions": skillDecisionCount,
             "issueCounts": observationIssueCounts, "domain": domain.rawValue]
         if let score = atlasScore {
@@ -229,6 +236,24 @@ final class BotPlaybackController: ObservableObject {
 
     func start(domain: BotDomain = .hacker) { start(domain: domain, selection: nil) }
 
+    @discardableResult
+    func seek(_ point: AtlasWaypoint, in chart: String) -> Bool {
+        guard canContinue(), hasFocus(), !isLoading, let latest, hasFreshObservation,
+              BotDomain.of(latest) == .hacker, latest.policyScene?.navigationPosition?.chart == chart else {
+            issue = "Seek needs live Hacker gameplay and a measured Knight in the waypoint’s room."
+            return false
+        }
+        do {
+            let actor = try BotNativePolicy.waypointTraverse.get()
+            automaticPoliciesEnabled = false
+            if isActive { stop(reason: "Destination changed to " + point.name) }
+            waypointSeek = WaypointSeek(point: point, chart: chart, generation: latest.generation)
+            start(domain: .hacker, selection: nil, waypointActor: actor)
+            if !isActive { waypointSeek = nil }
+            return isActive
+        } catch { issue = error.localizedDescription; return false }
+    }
+
     private func configureSkill(_ choice: BotSkillChoice?, sight: SkillSight?) throws {
         let schema = policy?.document.observationSchemaVersion ?? BotObservationContract.nearestGeometryPolicyVersion
         var head: BotLearnedSkill?
@@ -246,11 +271,11 @@ final class BotPlaybackController: ObservableObject {
         starterHistory.reset()
     }
 
-    private func start(domain: BotDomain, selection: Maneuver?) {
+    private func start(domain: BotDomain, selection: Maneuver?, waypointActor: BotNativePolicy? = nil) {
         guard !isActive, !isLoading, canContinue(), hasFocus() else { return }
         // Gym can publish while Vision is open. Resolve the version before taking
         // control so a running maneuver always finishes on the same policy.
-        if let loaded = playbackDirectories[domain] {
+        if waypointActor == nil, let loaded = playbackDirectories[domain] {
             do {
                 let selected = try BotModelStore(domain: domain).playbackDirectory()
                 if selected != loaded {
@@ -262,7 +287,7 @@ final class BotPlaybackController: ObservableObject {
                 return
             }
         }
-        let policy = policies[domain]
+        let policy = waypointActor ?? policies[domain]
         self.domain = domain; self.policy = policy
         modelName = policy?.document.modelName ?? "Built-in playing policies"
         do { try configureSkill(selection?.choice, sight: selection?.sight) }
@@ -314,8 +339,14 @@ final class BotPlaybackController: ObservableObject {
         if let focusObserver { NotificationCenter.default.removeObserver(focusObserver) }
         focusObserver = nil
         if let id { endControl(id) }
-        onActionApplied?(.neutral, now()); onStopped?()
         status = reason
+        onActionApplied?(.neutral, now()); onStopped?()
+        if waypointSeek != nil {
+            waypointSeek = nil
+            traverseDecoder.reset()
+            policy = policies[domain]
+            modelName = policy?.document.modelName
+        }
         log.notice("stopped reason=\(reason, privacy: .public) decisions=\(self.decisionCount, privacy: .public)")
     }
 
@@ -333,6 +364,32 @@ final class BotPlaybackController: ObservableObject {
         guard isActive, let id = controlSessionID,
               observation.availableAt >= sessionStartedAt, observation.capturedAt >= sessionStartedAt else { return }
         guard canContinue(), hasFocus() else { stop(reason: "Gameplay controls interrupted"); return }
+        var manualRoute: BotRouteTarget?
+        if let seek = waypointSeek {
+            guard observation.generation == seek.generation else { stop(reason: "Capture changed during seek"); return }
+            if observation.issues.contains("room-transition") { stop(reason: "Room changed during seek"); return }
+            let scene = observation.policyScene
+            if let position = scene?.navigationPosition, position.chart != seek.chart {
+                stop(reason: "Left the waypoint room"); return
+            }
+            guard observation.isUsable, (0...0.25).contains(now() - observation.availableAt),
+                  (0...BotObservationContract.maximumCaptureAge).contains(now() - observation.capturedAt),
+                  let scene, let position = scene.navigationPosition, let target = scene.manualWaypoint,
+                  target.point == seek.point else {
+                waitForObservation(id: id, reason: "Waiting for a measured frame for " + seek.point.name); return
+            }
+            guard target.hasFloor else {
+                waitForObservation(id: id, reason: seek.point.name + " has no walkable floor"); return
+            }
+            if scene.grounded, position.feet.distance(target.ground) <= position.arrivalRadius {
+                stop(reason: "Reached " + seek.point.name); return
+            }
+            guard let route = scene.routes.first(where: { !$0.hint.frontier && $0.chart == seek.chart }) else {
+                waitForObservation(id: id, reason: "No ground route to " + seek.point.name); return
+            }
+            manualRoute = route
+            observation.roadHint = route.hint
+        }
         var boundWaypoint: BotRoadHint?
         if let maneuver {
             guard maneuver.choice.control == .native else { return }
@@ -378,7 +435,10 @@ final class BotPlaybackController: ObservableObject {
             waitForObservation(id: id, reason: Self.waitingStatus(for: observation, now: now)); return
         }
         do {
-            let motor = try policy?.action(for: input)
+            let motor: BotAction?
+            if let manualRoute, let policy {
+                motor = try traverseDecoder.action(policy: policy, input: input, row: observation, route: manualRoute)
+            } else { motor = try policy?.action(for: input) }
             var action = motor ?? .neutral
             if let starter {
                 if schema >= 14 {
@@ -424,7 +484,8 @@ final class BotPlaybackController: ObservableObject {
             lastAction = action; decisionCount += 1; isWaiting = false
             let tracking = maskedKnightDeadline != nil ? " · Knight occluded" :
                 (observation.knightPrediction != nil ? " · estimating Knight" : "")
-            status = "Bot · \(action.displayName)" + tracking
+            let destination = waypointSeek.map { "Traverse → " + $0.point.name } ?? "Bot"
+            status = destination + " · " + action.displayName + tracking
         } catch {
             issue = error.localizedDescription
             stop(reason: "Bot inference failed")
@@ -452,6 +513,7 @@ final class BotPlaybackController: ObservableObject {
     private func waitForObservation(id: UUID, reason: String) {
         if !isWaiting { neutralizeControl(id) }
         if !isWaiting { onActionApplied?(.neutral, now()) }
+        traverseDecoder.reset()
         history.reset(); starterHistory.reset(); lastAction = .neutral; lastDecisionValidUntil = 0
         if !isWaiting { isWaiting = true }
         if status != reason { status = reason }
@@ -551,7 +613,7 @@ final class BotPlaybackController: ObservableObject {
     private func checkInputFreshness() {
         guard isActive, let id = controlSessionID else { return }
         guard canContinue(), hasFocus() else { stop(reason: "Gameplay controls interrupted"); return }
-        if driveSkill(id: id) { return }
+        if waypointSeek == nil, driveSkill(id: id) { return }
         if !hasFreshObservation || (lastDecisionValidUntil > 0 && now() >= lastDecisionValidUntil) {
             waitForObservation(id: id, reason: Self.waitingStatus(for: latest, now: now()))
         }

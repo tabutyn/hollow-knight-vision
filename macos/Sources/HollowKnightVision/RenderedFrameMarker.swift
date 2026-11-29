@@ -1,10 +1,34 @@
 import CoreGraphics
 import Foundation
+import CoreVideo
 
 /// Diagnostic association between Unity rendering and captured frames.
 /// This value is recorded only; camera/feature algorithms must not consume it.
 enum RenderedFrameMarker {
     static let enabled = ProcessInfo.processInfo.arguments.contains("--render-frame-marker")
+
+    /// The receiver draws at the top left of Unity's drawable. The centered
+    /// gameplay crop can discard the sync byte before the image reaches Hacker.
+    static func decode(buffer: CVPixelBuffer, window: CGRect) -> Int? {
+        let w = CVPixelBufferGetWidth(buffer), h = CVPixelBufferGetHeight(buffer)
+        guard CVPixelBufferGetPixelFormatType(buffer) == kCVPixelFormatType_32BGRA,
+              CGRect(x: 0, y: 0, width: w, height: h).contains(window),
+              window.width >= 320, window.height >= 180,
+              CVPixelBufferLockBaseAddress(buffer, .readOnly) == kCVReturnSuccess else { return nil }
+        defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
+        guard let bytes = CVPixelBufferGetBaseAddress(buffer)?.assumingMemoryBound(to: UInt8.self) else { return nil }
+        let stride = CVPixelBufferGetBytesPerRow(buffer)
+        // Core Image extents have a bottom-left origin. BGRA scanlines start at the top.
+        let origin = (h - Int(window.maxY)) * stride + Int(window.minX) * 4
+        func luma(x: Int, y: Int) -> UInt8 {
+            let pixel = origin + y * stride + x * 4
+            let blue = Int(bytes[pixel]) * 19
+            let green = Int(bytes[pixel + 1]) * 183
+            let red = Int(bytes[pixel + 2]) * 54
+            return UInt8((blue + green + red) >> 8)
+        }
+        return decodeWord(scaleX: window.width / 640, scaleY: window.height / 360, luma: luma)
+    }
 
     static func decode(_ analysis: GroundEdgeAnalysis) -> Int? {
         guard let pixels = analysis.sourceLuma else { return nil }
@@ -55,12 +79,17 @@ enum RenderedFrameMarker {
 
     static func decode(pixels: [UInt8], width: Int, height: Int) -> Int? {
         guard width >= 320, height >= 180, pixels.count == width * height else { return nil }
-        let sx = Double(width) / 640, sy = Double(height) / 360
+        return decodeWord(scaleX: Double(width) / 640, scaleY: Double(height) / 360) { x, y in
+            pixels[y * width + x]
+        }
+    }
+
+    private static func decodeWord(scaleX: CGFloat, scaleY: CGFloat, luma: (Int, Int) -> UInt8) -> Int? {
         var word: UInt64 = 0
         for bit in 0..<40 {
-            let x = Int((Double(bit) * 3 + 1.5) * sx)
-            let top = pixels[Int(1.5 * sy) * width + x]
-            let bottom = pixels[Int(4.5 * sy) * width + x]
+            let x = Int((CGFloat(bit) * 3 + 1.5) * scaleX)
+            let top = luma(x, Int(1.5 * scaleY))
+            let bottom = luma(x, Int(4.5 * scaleY))
             guard (top > 210 && bottom < 45) || (top < 45 && bottom > 210) else { return nil }
             if top > bottom { word |= 1 << bit }
         }

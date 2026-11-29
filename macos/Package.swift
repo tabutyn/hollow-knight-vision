@@ -19,6 +19,7 @@ let package = Package(
                     resources: [
                         .copy("probe-detector.mlpackage"),
                         .process("compact-markings-cases.json"),
+                        .process("waypoint-approach.json"),
                         .process("hud-stencil-cases.json"),
                         .process("hud-stencil-reference.json"),
                     ]),

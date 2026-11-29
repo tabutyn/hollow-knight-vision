@@ -592,6 +592,10 @@ struct DashboardView: View {
     @State private var hackerViewportTransformStore = LayerSceneViewportTransformStore()
     @State private var hackerFramingMode = LayerSceneFramingMode.fit
     @State private var hackerEditingTarget = HackerEditingTarget.defaultTarget
+    @StateObject private var waypointStore = AtlasWaypointStore()
+    @State private var selectedWaypointID: UUID?
+    @State private var waypointPlacement: WaypointPlacement?
+    @State private var waypointFeedback: String?
     @StateObject private var pathEditor = AtlasPathConnectionStore()
     @State private var pathTool = AtlasPathConnectionStore.Tool.jump
     @State private var lastTerrainTarget = HackerEditingTarget.ground
@@ -1191,6 +1195,10 @@ struct DashboardView: View {
                     }
                     if let issue = pathEditor.issue { Text(issue).font(.caption).foregroundStyle(.red) }
                     Spacer()
+                } else if hackerEditingTarget == .waypoints {
+                    HackerWaypointToolbar(player: model.botPlayer, store: waypointStore, selected: selectedWaypoint,
+                        placement: $waypointPlacement, feedback: waypointFeedback, select: selectWaypoint,
+                        seek: { if let point = selectedWaypoint { seekWaypoint(point) } }, remove: removeWaypoint)
                 } else if hackerEditingTarget == .objective {
                     Text(objectiveInstructions).font(.caption).foregroundStyle(.secondary)
                     Spacer()
@@ -1225,6 +1233,10 @@ struct DashboardView: View {
                     onInteraction: handleHackerViewportInteraction,
                     onGamePointerEvent: model.forwardGamePointer,
                     onPathSelect: { point, tolerance in
+                        if hackerEditingTarget == .waypoints {
+                            handleWaypointClick(point, tolerance: tolerance)
+                            return true
+                        }
                         guard hackerEditingTarget == .objective, atlasPathsVisible else { return false }
                         return selectHackerPathObjective(point, tolerance: tolerance)
                     },
@@ -1252,13 +1264,99 @@ struct DashboardView: View {
                     showsCheckerboardBackground: true,
                     worldBasisOffset: .zero
                 )
+                .overlay(alignment: .topLeading) {
+                    if model.hackerLiveImage == nil {
+                        Text("Saved Hacker atlas · waiting for live camera")
+                            .font(.caption).padding(6).background(.regularMaterial).padding(8)
+                            .allowsHitTesting(false)
+                    }
+                }
             } else {
-                Image(systemName: "hammer.fill")
-                    .font(.system(size: 34, weight: .light))
-                    .foregroundStyle(.green.opacity(0.8))
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .accessibilityLabel(visionText("Waiting for frame-matched game camera"))
+                VStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text(model.hackerAtlasManagementBusy ? "Loading Hacker atlas…" : "Waiting for a game frame matched to the mod camera…")
+                        .font(.callout).foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
+        }
+    }
+
+    private var selectedWaypoint: AtlasWaypoint? { waypointStore.points.first { $0.id == selectedWaypointID } }
+
+    private func selectWaypoint(_ point: AtlasWaypoint) {
+        selectedWaypointID = point.id
+        waypointPlacement = nil
+        waypointFeedback = nil
+        if let seek = model.botPlayer.waypointSeek, seek.point != point { seekWaypoint(point) }
+    }
+
+    private func seekWaypoint(_ point: AtlasWaypoint) {
+        waypointPlacement = nil
+        if let room = model.hackerAtlasRooms.first(where: { $0.sceneName == point.scene }),
+           model.hackerCameraTransform?.sceneName == point.scene,
+           model.botPlayer.seek(point, in: room.id.uuidString) {
+            waypointFeedback = nil
+        } else {
+            if model.botPlayer.waypointSeek != nil { model.botPlayer.stop(reason: "Retarget unavailable") }
+            waypointFeedback = model.hackerCameraTransform?.sceneName != point.scene
+                ? "Enter " + point.scene + " to seek this waypoint."
+                : model.botPlayer.issue ?? "Live Hacker controls are unavailable."
+        }
+    }
+
+    private func removeWaypoint() {
+        guard let point = selectedWaypoint, waypointStore.remove(point) else { return }
+        if model.botPlayer.waypointSeek?.point.id == point.id { model.botPlayer.stop(reason: "Active waypoint removed") }
+        selectedWaypointID = nil
+        waypointPlacement = nil
+        waypointFeedback = "Removed " + point.name
+    }
+
+    private struct WaypointPin {
+        let point: AtlasWaypoint
+        let position: CGPoint
+        let size: CGFloat
+    }
+
+    private var waypointPins: [WaypointPin] {
+        model.hackerAtlasRooms.flatMap { room -> [WaypointPin] in
+            let key = room.id.uuidString
+            guard let cal = model.hackerPaths.calibration(room: key) else { return [] }
+            let offset = model.hackerRoomPosition(room)
+            let size = CGFloat(max(4, (model.hackerPaths.graph(room: key)?.knightHeight ?? 12) / 2))
+            return waypointStore.points.filter { $0.scene == cal.scene }.map { point in
+                let local = cal.local(point.world)
+                return WaypointPin(point: point, position: CGPoint(x: local.x + offset.x, y: local.y + offset.y), size: size)
+            }
+        }
+    }
+
+    private func handleWaypointClick(_ location: CGPoint, tolerance: CGFloat) {
+        if let mode = waypointPlacement {
+            let placements = model.hackerAtlasRooms.reversed().map { ($0.id.uuidString, model.hackerRoomPosition($0)) }
+            waypointPlacement = nil
+            guard let ground = model.hackerPaths.waypointGround(at: location, tolerance: tolerance, placements: placements) else {
+                waypointFeedback = "No walkable floor at that point."
+                return
+            }
+            switch mode {
+            case .add:
+                if let point = waypointStore.add(scene: ground.scene, world: ground.world) { selectWaypoint(point) }
+            case .move:
+                guard let selected = selectedWaypoint, selected.scene == ground.scene else {
+                    waypointFeedback = "Move the waypoint within its room."
+                    return
+                }
+                if let point = waypointStore.move(selected, to: ground.world) { selectWaypoint(point) }
+            }
+        } else {
+            let hit = waypointPins.compactMap { pin -> (CGFloat, AtlasWaypoint)? in
+                let y = min(pin.position.y + pin.size, max(pin.position.y, location.y))
+                let distance = hypot(location.x - pin.position.x, location.y - y)
+                return distance <= tolerance + pin.size / 2 ? (distance, pin.point) : nil
+            }.min { $0.0 < $1.0 }
+            if let hit { selectWaypoint(hit.1) }
         }
     }
 
@@ -1308,10 +1406,20 @@ struct DashboardView: View {
     private var hackerFeatureReviewOverlay: LayerSceneFeatureReviewOverlay {
         let computed = model.hackerAtlasRooms.flatMap { room in
             model.hackerPaths.lines(room: room.id.uuidString, offset: model.hackerRoomPosition(room),
-                                    visible: atlasPathsVisible)
+                                    visible: atlasPathsVisible || hackerEditingTarget == .waypoints)
         }
         let blockades = atlasPathsVisible ? model.blockadeOverlay(.hacker) : []
         var selection = [LayerSceneFeatureReviewOverlay.Line]()
+        if hackerEditingTarget == .waypoints {
+            for pin in waypointPins {
+                let foot = pin.position
+                let top = CGPoint(x: foot.x, y: foot.y + pin.size)
+                let tip = CGPoint(x: top.x + pin.size, y: top.y - pin.size / 3)
+                let kind: LayerSceneFeatureReviewLineKind = pin.point.id == selectedWaypointID ? .atlasPathObjective : .atlasPathSelection
+                selection += [.init(start: foot, end: top, kind: kind), .init(start: top, end: tip, kind: kind),
+                              .init(start: tip, end: CGPoint(x: top.x, y: top.y - 2 * pin.size / 3), kind: kind)]
+            }
+        }
         if atlasPathsVisible, hackerEditingTarget == .path, let selected = pathEditor.selection,
            let room = model.hackerAtlasRooms.first(where: { $0.id.uuidString == selected.room }) {
             let o = model.hackerRoomPosition(room), floor = selected.floor

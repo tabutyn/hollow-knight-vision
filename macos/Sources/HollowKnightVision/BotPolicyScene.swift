@@ -37,6 +37,12 @@ struct BotNavigationPosition: Codable, Equatable {
     let arrivalRadius: Int
 }
 
+struct AtlasWaypointMeasurement: Codable, Equatable {
+    let point: AtlasWaypoint
+    let ground: PathPoint
+    let hasFloor: Bool
+}
+
 struct BotPolicyScene: Codable, Equatable {
     let room: Int
     let grounded: Bool
@@ -44,6 +50,7 @@ struct BotPolicyScene: Codable, Equatable {
     let enemies, cocoons: [BotSceneActor]
     var routes: [BotRouteTarget] = []
     var navigationPosition: BotNavigationPosition?
+    var manualWaypoint: AtlasWaypointMeasurement?
 
     var focusOpening: Bool {
         grounded && !enemies.contains { abs($0.dx) < 0.20 && abs($0.dy) < 0.16 }

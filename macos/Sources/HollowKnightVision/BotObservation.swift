@@ -42,6 +42,7 @@ enum BotObservationContract {
     static let nearestGeometryPolicyVersion = 14
     static let groundContactPolicyVersion = 15
     static let landingGeometryPolicyVersion = 16
+    static let cameraVelocityPolicyVersion = 17
     // Recording schemas remain readable. The current policy retires the old
     // nearest-floor/wall lists, raster maps and unused Joni columns entirely.
     static let compactScalarIndices = sharedPathNames.indices.filter { i in
@@ -55,6 +56,7 @@ enum BotObservationContract {
 
     static func policyNames(for version: Int) -> [String]? {
         switch version {
+        case cameraVelocityPolicyVersion: compactGeometryNames + ["camera_vx", "camera_vy"]
         case landingGeometryPolicyVersion: compactGeometryNames + ["knight_ground_contact"] + BotLandingGeometry.names
         case groundContactPolicyVersion: compactGeometryNames + ["knight_ground_contact"]
         case nearestGeometryPolicyVersion: compactGeometryNames
@@ -80,6 +82,7 @@ enum BotObservationContract {
     static let maximumDetectionAge = 0.2
     static let maximumCaptureAge = 0.35
     static let actionSizes = [3, 3, 2, 2]
+    static let traverseActionSizes = actionSizes + [2, 2, 2, 2, 2]
     static let baseFeatureNames = [
         "knight_x", "knight_y", "knight_width", "knight_height", "knight_confidence",
         "detection_age", "terrain_valid", "capture_age", "room_changed",
