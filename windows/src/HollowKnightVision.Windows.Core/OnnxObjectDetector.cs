@@ -404,7 +404,7 @@ public sealed class OnnxObjectDetector : IDisposable
     }
 
     private static bool RecoverableProviderError(Exception error) =>
-        error is not (OutOfMemoryException or StackOverflowException or AccessViolationException);
+        error is not (StackOverflowException or AccessViolationException);
 #endif
     public void Dispose()
     {

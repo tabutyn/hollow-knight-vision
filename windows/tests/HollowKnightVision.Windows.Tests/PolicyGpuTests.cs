@@ -18,7 +18,7 @@ internal static class PolicyGpuTests
                 throw new InvalidOperationException(CudaPolicyEvaluator.Status);
             var count = CudaPolicyEvaluator.Dispatches;
             Environment.SetEnvironmentVariable("HKV_POLICY_BACKEND", "cpu");
-            if (!BotNativePolicy.Forward(input,layers).SequenceEqual(actual) || CudaPolicyEvaluator.Dispatches != count)
+            if (!BotNativePolicy.Forward(input, layers).SequenceEqual(actual) || CudaPolicyEvaluator.Dispatches != count)
                 throw new InvalidOperationException("CPU override dispatched a CUDA policy.");
         }
         finally { Environment.SetEnvironmentVariable("HKV_POLICY_BACKEND", previous); }
