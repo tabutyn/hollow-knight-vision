@@ -35,6 +35,13 @@ struct BotKnightPrediction: Codable, Equatable {
 /// their own age, and a fresh capture/terrain analysis is still mandatory.
 struct BotVisualKnightMemory {
     static let maximumPredictionAge = 0.6
+    private struct CoordinateFrame: Equatable {
+        let generation: UInt64
+        let roomID: Int
+        let epoch: UInt64
+        let dimensions: CGSize
+    }
+
     private struct Track {
         let observation: BotObservation
         let seenAt: Double
@@ -47,13 +54,19 @@ struct BotVisualKnightMemory {
         let action: BotAction?
     }
     private var track: Track?
+    private var coordinateFrame: CoordinateFrame?
     private var latestTimestamp: Double?
 
-    mutating func reset() { track = nil; latestTimestamp = nil }
+    mutating func reset() {
+        track = nil
+        coordinateFrame = nil
+        latestTimestamp = nil
+    }
 
     mutating func resolve(_ raw: BotObservation, previousAction: BotAction? = nil,
                           terrain: [BotTerrainSegment]? = nil,
-                          detections: LiveObjectDetectionBatch? = nil) -> BotObservation {
+                          detections: LiveObjectDetectionBatch? = nil,
+                          coordinateEpoch: UInt64 = 0) -> BotObservation {
         guard raw.terrainSource == "detected", raw.knightSource != "hacker-frame" else {
             reset(); return raw
         }
@@ -61,21 +74,22 @@ struct BotVisualKnightMemory {
               raw.features.allSatisfy(\.isFinite),
               raw.captureTimestamp.isFinite, raw.capturedAt.isFinite, raw.availableAt.isFinite,
               (0...BotObservationContract.maximumCaptureAge).contains(raw.availableAt - raw.capturedAt),
-              raw.visualContext?.hasValidFrameDimensions == true else {
+              let context = raw.visualContext, context.hasValidFrameDimensions else {
             reset(); return raw
+        }
+        let currentFrame = CoordinateFrame(generation: raw.generation, roomID: raw.roomID, epoch: coordinateEpoch,
+                                           dimensions: CGSize(width: context.frameWidth, height: context.frameHeight))
+        if coordinateFrame != currentFrame {
+            reset()
+            coordinateFrame = currentFrame
         }
         if let latestTimestamp, raw.captureTimestamp <= latestTimestamp { return raw }
         latestTimestamp = raw.captureTimestamp
-        if let track, track.observation.generation != raw.generation || track.observation.roomID != raw.roomID
-            || track.observation.visualContext?.frameHeight != raw.visualContext?.frameHeight
-            || track.observation.visualContext?.frameWidth != raw.visualContext?.frameWidth {
-            self.track = nil
-        }
         guard raw.issues.allSatisfy(BotKnightPrediction.canBridge) else { track = nil; return raw }
         let measured = raw.knightSource == "visual" && !raw.issues.contains("missing-knight")
             && !raw.issues.contains("stale-or-missing-detection") && raw.features[4] >= 0.5
             && (0..<1).contains(raw.features[2]) && raw.features[2] > 0
-            && (0..<raw.visualContext!.frameHeight).contains(raw.features[3]) && raw.features[3] > 0
+            && (0..<context.frameHeight).contains(raw.features[3]) && raw.features[3] > 0
         if measured {
             remember(raw, action: previousAction)
             return raw
@@ -103,13 +117,13 @@ struct BotVisualKnightMemory {
         else if let oldCamera = track.camera { x -= oldCamera.x; y -= oldCamera.y }
         let halfWidth = track.observation.features[2] / 2
         let halfHeight = track.observation.features[3] / 2
-        let frameHeight = raw.visualContext!.frameHeight
+        let frameHeight = context.frameHeight
         guard (halfWidth...(1 - halfWidth)).contains(x),
               (halfHeight...(frameHeight - halfHeight)).contains(y) else { return raw }
 
         let lines: [BotTerrainSegment]
         if let terrain {
-            let width = raw.visualContext!.frameWidth
+            let width = context.frameWidth
             lines = terrain.filter { [$0.minimumX, $0.maximumX, $0.y, $0.confidence].allSatisfy(\.isFinite)
                 && $0.maximumX > $0.minimumX && (0...1).contains($0.confidence) }.map {
                     BotTerrainSegment(minimumX: $0.minimumX / width, maximumX: $0.maximumX / width,
@@ -213,7 +227,8 @@ struct BotVisualKnightMemory {
               (0...BotObservationContract.maximumDetectionAge).contains(observation.captureTimestamp - seenAt)
         else { track = nil; return }
         if track?.observation.modelVersion != observation.modelVersion { track = nil }
-        if let track, seenAt <= track.seenAt { return }
+        if let track, seenAt <= track.seenAt
+            || observation.detectionFrameID.map({ $0 == track.observation.detectionFrameID }) == true { return }
         let camera = observation.visualContext?.camera
         let position = CGPoint(x: observation.features[0] + (camera?.x ?? 0),
                                y: observation.features[1] + (camera?.y ?? 0))

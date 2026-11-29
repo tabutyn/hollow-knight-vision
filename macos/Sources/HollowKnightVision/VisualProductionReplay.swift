@@ -10,6 +10,7 @@ struct VisualProductionReplayReport: Codable {
     let selectedFrameCount: Int
     let missingFrameIndices: [Int]
     let archiveComplete: Bool
+    let frameSchedule: VisualProductionReplay.FrameSchedule
     let maskInputs: Int
     let elapsedSeconds: Double
     let framesPerSecond: Double
@@ -34,17 +35,38 @@ enum VisualProductionReplayError: Error {
 /// inputs enter the model. Reference telemetry is deliberately never copied to
 /// the output; independent scoring joins it after tracking has finished.
 enum VisualProductionReplay {
+    enum FrameSchedule: String, Codable {
+        case allFrames
+        case visionFrames
+    }
+
+    private struct FrameKey: Hashable {
+        let generation: UInt64
+        let timestamp: UInt64
+
+        init(_ generation: UInt64, _ timestamp: Double) {
+            self.generation = generation
+            self.timestamp = timestamp.bitPattern
+        }
+    }
+
     struct FrameSelection {
         let available: [VisualReplayFrame]
         let missingIndices: [Int]
         let selectedCount: Int
     }
 
-    static func selectFrames(_ frames: [VisualReplayFrame], limit: Int?, allowIncomplete: Bool) throws -> FrameSelection {
+    static func selectFrames(_ frames: [VisualReplayFrame], limit: Int?, allowIncomplete: Bool,
+                             schedule: FrameSchedule = .allFrames, stageEvents: [VisualReplayStageEvent] = []) throws -> FrameSelection {
         let selected = Array(frames.prefix(limit ?? frames.count))
         let missing = selected.filter { $0.fileName == nil }.map(\.index)
         guard allowIncomplete || missing.isEmpty else { throw VisualReplayArchiveError.incompleteArchive }
-        let available = selected.filter { $0.fileName != nil }
+        let started = schedule == .visionFrames
+            ? Set(stageEvents.lazy.filter { $0.stage == .visionStarted }.map { FrameKey($0.captureGeneration, $0.captureTimestamp) })
+            : []
+        let available = selected.filter { frame in
+            frame.fileName != nil && (started.isEmpty || started.contains(FrameKey(frame.captureGeneration, frame.captureTimestamp)))
+        }
         guard !available.isEmpty else { throw VisualProductionReplayError.missingArchive }
         return .init(available: available, missingIndices: missing, selectedCount: selected.count)
     }
@@ -62,10 +84,17 @@ enum VisualProductionReplay {
         var pathURL: URL?, outputURL: URL?
         var limit: Int?
         var allowIncomplete = false
+        var schedule: FrameSchedule?
         var index = 0
         while index < arguments.count {
             if arguments[index] == "--visual-replay-allow-incomplete" {
                 allowIncomplete = true
+                index += 1
+                continue
+            }
+            if arguments[index] == "--visual-replay-all-frames" || arguments[index] == "--visual-replay-vision-frames" {
+                guard schedule == nil else { throw VisualProductionReplayError.invalidArguments }
+                schedule = arguments[index] == "--visual-replay-all-frames" ? .allFrames : .visionFrames
                 index += 1
                 continue
             }
@@ -93,13 +122,15 @@ enum VisualProductionReplay {
         let startTimestamp = first.capturedAt - firstCoarse.offset
         return try evaluate(reader: reader, events: source.events, createdAt: source.createdAt,
                             startTimestamp: startTimestamp, outputURL: outputURL, frameLimit: limit,
-                            allowIncomplete: allowIncomplete)
+                            allowIncomplete: allowIncomplete, schedule: schedule ?? .allFrames)
     }
 
     static func evaluate(reader: VisualReplayArchiveReader, events: [RecordedInputPathEvent],
                          createdAt: Date, startTimestamp: Double, outputURL: URL,
-                         frameLimit: Int? = nil, allowIncomplete: Bool = false) throws -> VisualProductionReplayReport {
-        let selection = try selectFrames(reader.manifest.frames, limit: frameLimit, allowIncomplete: allowIncomplete)
+                         frameLimit: Int? = nil, allowIncomplete: Bool = false,
+                         schedule: FrameSchedule = .allFrames) throws -> VisualProductionReplayReport {
+        let selection = try selectFrames(reader.manifest.frames, limit: frameLimit, allowIncomplete: allowIncomplete,
+                                         schedule: schedule, stageEvents: reader.manifest.stageEvents)
         guard !FileManager.default.fileExists(atPath: outputURL.path) else {
             throw VisualProductionReplayError.outputAlreadyExists
         }
@@ -107,7 +138,7 @@ enum VisualProductionReplay {
         let worldURL = outputURL.appendingPathComponent("world", isDirectory: true)
         let model = LiveCaptureModel(visualReplayMode: true, worldRootOverride: worldURL)
         let frames = selection.available
-        let inputByTimestamp = Dictionary(reader.manifest.groundInputs.map { ($0.captureTimestamp, $0) },
+        let inputByFrame = Dictionary(reader.manifest.groundInputs.map { (FrameKey($0.captureGeneration, $0.captureTimestamp), $0) },
             uniquingKeysWith: { _, latest in latest })
         let orderedEvents = events.enumerated().sorted {
             $0.element.offset == $1.element.offset ? $0.offset < $1.offset : $0.element.offset < $1.element.offset
@@ -123,7 +154,7 @@ enum VisualProductionReplay {
                     sourcePathID: reader.manifest.pathID)
                 var eventIndex = 0
                 var held = Set<RecordedGameButton>()
-                var recentInput: VisualReplayGroundInput?
+                var recentInput: (frame: VisualReplayFrame, input: VisualReplayGroundInput)?
                 for (index, frame) in frames.enumerated() {
                     try autoreleasepool {
                         let offset = frame.capturedAt - startTimestamp
@@ -137,10 +168,17 @@ enum VisualProductionReplay {
                         }
                         let direction: VisualRoomDirection? = held.contains(.left) == held.contains(.right)
                             ? nil : (held.contains(.left) ? .left : .right)
-                        if let input = inputByTimestamp[frame.captureTimestamp] { recentInput = input }
-                        // Never extend a stale actor mask across a blackout.
+                        if let previous = recentInput?.frame,
+                           previous.captureGeneration != frame.captureGeneration || previous.width != frame.width
+                            || previous.height != frame.height {
+                            recentInput = nil
+                        }
+                        if let input = inputByFrame[FrameKey(frame.captureGeneration, frame.captureTimestamp)] {
+                            recentInput = (frame, input)
+                        }
+                        // Limit reuse to nearby frames in the same capture format.
                         let input = recentInput.flatMap {
-                            frame.captureTimestamp - $0.captureTimestamp <= 0.1 ? $0 : nil
+                            (0...0.1).contains(frame.captureTimestamp - $0.frame.captureTimestamp) ? $0.input : nil
                         }
                         let image = try reader.image(for: frame)
                         model.consumeVisualReplayFrame(image, record: frame, input: input,
@@ -183,8 +221,8 @@ enum VisualProductionReplay {
         let report = VisualProductionReplayReport(schemaVersion: 3, sourcePathID: reader.manifest.pathID,
             frames: frames.count, archiveFrameCount: reader.manifest.frames.count,
             selectedFrameCount: selection.selectedCount, missingFrameIndices: selection.missingIndices,
-            archiveComplete: reader.manifest.summary.complete,
-            maskInputs: frames.filter { inputByTimestamp[$0.captureTimestamp] != nil }.count,
+            archiveComplete: reader.manifest.summary.complete, frameSchedule: schedule,
+            maskInputs: frames.filter { inputByFrame[FrameKey($0.captureGeneration, $0.captureTimestamp)] != nil }.count,
             elapsedSeconds: elapsed,
             framesPerSecond: Double(frames.count) / max(0.001, elapsed), visualDigest: digest,
             coarseVisualDigest: coarseDigest, worldDigest: worldDigest,

@@ -21,6 +21,28 @@ final class VisualReplayArchiveTests: XCTestCase {
         XCTAssertThrowsError(try VisualProductionReplay.selectFrames([frames[1]], limit: nil, allowIncomplete: true))
     }
 
+    func testVisionFrameScheduleUsesBothCaptureGenerationAndTimestamp() throws {
+        let frames = (0..<4).map { index in
+            VisualReplayFrame(index: index, captureTimestamp: 10 + Double(index % 2), capturedAt: 20 + Double(index),
+                captureGeneration: UInt64(index / 2 + 1), solveWidth: 640, width: 640, height: 360,
+                renderedGameFrame: index, fileName: String(format: "%08d.png", index), sha256: "hash", issue: nil)
+        }
+        let stages: [VisualReplayStageEvent] = [
+            .init(stage: .visionCompleted, captureTimestamp: 10, captureGeneration: 1),
+            .init(stage: .visionStarted, captureTimestamp: 11, captureGeneration: 1),
+            .init(stage: .visionStarted, captureTimestamp: 10, captureGeneration: 2)
+        ]
+        let vision = try VisualProductionReplay.selectFrames(frames, limit: nil, allowIncomplete: false,
+                                                              schedule: .visionFrames, stageEvents: stages)
+        XCTAssertEqual(vision.available.map(\.index), [1, 2])
+        let all = try VisualProductionReplay.selectFrames(frames, limit: nil, allowIncomplete: false,
+                                                           schedule: .allFrames, stageEvents: stages)
+        XCTAssertEqual(all.available, frames)
+        let legacy = try VisualProductionReplay.selectFrames(frames, limit: nil, allowIncomplete: false,
+                                                              schedule: .visionFrames)
+        XCTAssertEqual(legacy.available, frames)
+    }
+
     private func temporaryRoot() throws -> URL {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

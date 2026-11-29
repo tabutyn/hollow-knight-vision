@@ -80,6 +80,16 @@ final class BotVisualKnightMemoryTests: XCTestCase {
         XCTAssertTrue(memory.resolve(sample(100.9)).isUsable)
     }
 
+    func testCameraCorrectionRequiresNewVisualKnightEvidenceInTheSameRoom() {
+        var memory = BotVisualKnightMemory()
+        _ = memory.resolve(sample(100, x: 0.30), coordinateEpoch: 1)
+        XCTAssertTrue(memory.resolve(sample(100.1), coordinateEpoch: 1).isUsable)
+        XCTAssertFalse(memory.resolve(sample(100.2), coordinateEpoch: 2).isUsable)
+        let measured = sample(100.3, x: 0.45)
+        XCTAssertEqual(memory.resolve(measured, coordinateEpoch: 2), measured)
+        XCTAssertEqual(memory.resolve(sample(100.4), coordinateEpoch: 2).knightPrediction?.lastSeenAt, 100.3)
+    }
+
     func testPolicyRejectsPredictionsWhoseEvidenceCannotDescribeThisFrame() throws {
         var memory = BotVisualKnightMemory(), history = BotObservationHistory()
         _ = memory.resolve(sample(100, x: 0.3))
