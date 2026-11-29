@@ -362,7 +362,11 @@ python3 macos/score-visual-replay.py \
   --replay '/absolute/path/to/new-replay-directory'
 ```
 
-Add `--visual-replay-frame-limit 600` for a short smoke check. The driver validates
+Use `--visual-replay-all-frames` on both platforms to feed every archived image.
+Use `--visual-replay-vision-frames` on Mac to replay the frames that reached
+vision during capture, matching the Windows default. Older archives without stage
+markers use all available images. Add `--visual-replay-frame-limit 600` for a
+short smoke check. The driver validates
 image hashes, starts a fresh tracker/atlas, freezes archived visual masks/tuning,
 and consumes recorded input directions. It never supplies recorded camera poses
 or mod telemetry to tracking. Reference-only scoring happens in the separate

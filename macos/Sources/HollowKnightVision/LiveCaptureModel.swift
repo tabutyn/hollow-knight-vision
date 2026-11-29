@@ -493,6 +493,7 @@ final class LiveCaptureModel: NSObject, ObservableObject, @unchecked Sendable {
     private lazy var botHackerObservations = BotHackerObservationSource(ground: botHumanGround)
     private var visualBotGate = BotObservationPublicationGate() // main thread
     private var hackerBotGate = BotObservationPublicationGate() // main thread
+    private var visualBotCoordinateEpoch: UInt64 = 0 // visionQueue
     private var botVisualKnightMemory = BotVisualKnightMemory() // main thread
     private var blockadeVisits = [BotDomain: BotBlockadeVisit]()
     private var blockadeResetAt = -Double.infinity
@@ -531,7 +532,8 @@ final class LiveCaptureModel: NSObject, ObservableObject, @unchecked Sendable {
     private var lastBotObservationTimestamp = -Double.infinity // visionQueue
     private var lastBotAuditTimestamp = -Double.infinity // visionQueue
     private var botObservationRoomID: Int?
-    private var botObservationRoomStartedAt = -Double.infinity
+    private var botObservationCoordinateEpoch: UInt64?
+    private var botObservationBasisStartedAt = -Double.infinity
     private var stoppingUnifiedRecording = false
     private let inputPathStore = InputPathStore()
     private let playbackDivergenceMonitor = PlaybackDivergenceMonitor()
@@ -1793,7 +1795,7 @@ final class LiveCaptureModel: NSObject, ObservableObject, @unchecked Sendable {
                                        pathFloors: [BotTerrainSegment]? = nil, observedFloorEdges: [BotTerrainSegment] = [],
                                        walkedGround: WalkedGroundMemory? = nil, contactWall: BotWallSegment? = nil,
                                        grounded: Bool? = nil,
-                                       visualDoors: [BotDoorSegment] = []) {
+                                       visualDoors: [BotDoorSegment] = [], coordinateEpoch: UInt64 = 0) {
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             var observation = observation
@@ -1823,7 +1825,7 @@ final class LiveCaptureModel: NSObject, ObservableObject, @unchecked Sendable {
                 guard self.visualBotGate.accepts(observation, currentGeneration: self.currentStatusGeneration) else { return }
                 observation = self.botVisualKnightMemory.resolve(observation,
                     previousAction: self.gameplayGym ? self.gymPreviousAction : (self.botPlayer.isActive ? self.botPlayer.lastAction : nil),
-                    terrain: terrain, detections: detections)
+                    terrain: terrain, detections: detections, coordinateEpoch: coordinateEpoch)
                 observation.driveDirection = drive
                 if let atlasIsland, let solveWidth {
                     observation.blockadePose = BotBlockadePose.visual(atlasIsland, width: solveWidth)
@@ -4226,6 +4228,7 @@ final class LiveCaptureModel: NSObject, ObservableObject, @unchecked Sendable {
     private func enterRecoveryIfNeeded() {
         guard worldBasis.trackingState == .tracking else { return }
         worldBasis.loseLocalTracking()
+        visualBotCoordinateEpoch &+= 1
         groundHypothesisTracker.reset(keepingGlobalFeatures: true)
         featureRefinement.submitReset { [weak self] in
             self?.persistentFeatureTracker.resetTracking(keepingLandmarks: true)
@@ -5506,6 +5509,7 @@ extension LiveCaptureModel: SCStreamOutput, SCStreamDelegate {
                 hypot($0.dx, $0.dy) > 3 ? "ground-global-adjustment" : nil
             } ?? (usedCoarseFloorlessPose && snapshot.room.coarsePlaceMatch != nil
                 ? "coarse-place-reacquisition" : nil)
+            if islandBreak != nil { visualBotCoordinateEpoch &+= 1 }
             islandCapture = trackingIslandCoordinator.observe(timestamp: snapshot.timestamp,
                 roomID: snapshot.room.roomID, worldPose: worldCameraPosition,
                 measured: islandMeasured, referenceTimestamp: islandReference,
@@ -5595,14 +5599,15 @@ extension LiveCaptureModel: SCStreamOutput, SCStreamDelegate {
             }
             if botFrameDue {
                 lastBotObservationTimestamp = snapshot.timestamp
-                if botObservationRoomID != snapshot.room.roomID {
+                if botObservationRoomID != snapshot.room.roomID || botObservationCoordinateEpoch != visualBotCoordinateEpoch {
                     botObservationRoomID = snapshot.room.roomID
-                    botObservationRoomStartedAt = snapshot.timestamp
+                    botObservationCoordinateEpoch = visualBotCoordinateEpoch
+                    botObservationBasisStartedAt = snapshot.timestamp
                 }
                 objectInferenceStateLock.lock()
                 let botBatch = botDetectionHistory.last {
                     $0.captureGeneration == snapshot.generation && $0.sourceTimestamp <= snapshot.timestamp
-                        && $0.sourceTimestamp >= botObservationRoomStartedAt
+                        && $0.sourceTimestamp >= botObservationBasisStartedAt
                 }
                 objectInferenceStateLock.unlock()
                 let lines = botDetectedLines
@@ -5638,7 +5643,7 @@ extension LiveCaptureModel: SCStreamOutput, SCStreamDelegate {
                     pairedRun: pairedRun, atlasIsland: islandCapture, solveWidth: snapshot.solveWidth, health: health,
                     drive: snapshot.horizontalInput?.rawValue ?? 0, detections: botBatch, pathFloors: pathFloors,
                     observedFloorEdges: observedFloorEdges, walkedGround: walkedGroundMemory, contactWall: contactWall,
-                    visualDoors: visualDoors)
+                    visualDoors: visualDoors, coordinateEpoch: visualBotCoordinateEpoch)
             }
             observedFloorCandidates = LiveObservedFloorCandidates.captured(detected: semanticFloorLines,
                 frameSize: CGSize(width: snapshot.presentationFrame.width,

@@ -21,6 +21,32 @@ final class VisualReplayArchiveTests: XCTestCase {
         XCTAssertThrowsError(try VisualProductionReplay.selectFrames([frames[1]], limit: nil, allowIncomplete: true))
     }
 
+    func testVisionFrameScheduleUsesBothCaptureGenerationAndTimestamp() throws {
+        let frames = (0..<4).map { index -> VisualReplayFrame in
+            let captureTimestamp = 10.0 + Double(index % 2)
+            let receiptTimestamp = 20.0 + Double(index)
+            let generation = UInt64(index / 2 + 1)
+            let filename = String(format: "%08d.png", index)
+            return VisualReplayFrame(index: index, captureTimestamp: captureTimestamp, capturedAt: receiptTimestamp,
+                captureGeneration: generation, solveWidth: 640, width: 640, height: 360,
+                renderedGameFrame: index, fileName: filename, sha256: "hash", issue: nil)
+        }
+        let stages: [VisualReplayStageEvent] = [
+            .init(stage: .visionCompleted, captureTimestamp: 10, captureGeneration: 1),
+            .init(stage: .visionStarted, captureTimestamp: 11, captureGeneration: 1),
+            .init(stage: .visionStarted, captureTimestamp: 10, captureGeneration: 2)
+        ]
+        let vision = try VisualProductionReplay.selectFrames(frames, limit: nil, allowIncomplete: false,
+                                                              schedule: .visionFrames, stageEvents: stages)
+        XCTAssertEqual(vision.available.map(\.index), [1, 2])
+        let all = try VisualProductionReplay.selectFrames(frames, limit: nil, allowIncomplete: false,
+                                                           schedule: .allFrames, stageEvents: stages)
+        XCTAssertEqual(all.available, frames)
+        let legacy = try VisualProductionReplay.selectFrames(frames, limit: nil, allowIncomplete: false,
+                                                              schedule: .visionFrames)
+        XCTAssertEqual(legacy.available, frames)
+    }
+
     private func temporaryRoot() throws -> URL {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
