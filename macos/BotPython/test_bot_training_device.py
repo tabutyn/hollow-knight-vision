@@ -1,3 +1,4 @@
+import copy
 import importlib.util
 import os
 import tempfile
@@ -26,6 +27,33 @@ class TrainingDeviceTests(unittest.TestCase):
                     self.assertEqual(result["effective"], expected)
                     if isinstance(timings[1], RuntimeError):
                         self.assertIn("kernel unavailable", result["reason"])
+
+            with patch("bot_training_device._benchmark", return_value=2.0) as benchmark:
+                result = training_device("cuda", None, batch_size=64, rollout=True)
+                self.assertEqual(result["effective"], "cuda")
+                self.assertEqual(benchmark.call_count, 1)
+
+    def test_qualification_rejects_changed_actions_and_nonfinite_critic(self):
+        import gymnasium as gym
+        import torch
+        from stable_baselines3 import PPO
+        from bot_training_device import _benchmark
+
+        with gym.make("CartPole-v1") as env:
+            policy = PPO("MlpPolicy", env, device="cpu", seed=1, n_steps=8, batch_size=8).policy
+        self.assertGreater(_benchmark(policy, "cpu", 8, False), 0)
+        with torch.no_grad():
+            policy.action_net.weight.zero_()
+            policy.action_net.bias.copy_(torch.tensor([1., 0.]))
+            other = copy.deepcopy(policy)
+            other.action_net.bias.copy_(torch.tensor([0., 1.]))
+        with patch("bot_training_device.copy.deepcopy", return_value=other):
+            with self.assertRaisesRegex(RuntimeError, "greedy actions differed"):
+                _benchmark(policy, "cpu", 8, True)
+        with torch.no_grad():
+            policy.value_net.weight.fill_(float("nan"))
+        with self.assertRaisesRegex(RuntimeError, "non-finite policy update"):
+            _benchmark(policy, "cpu", 8, True)
 
     def test_qualification_preserves_actor_and_rng_and_ppo_reloads_on_cpu(self):
         import gymnasium as gym

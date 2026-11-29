@@ -109,7 +109,13 @@ class BehaviorCloningTests(unittest.TestCase):
             self.assertLess(report["metrics"][-1]["validation_nll"], report["metrics"][0]["validation_nll"])
             loaded = PPO.load(root / "policy/model.zip", device="cpu")
             with np.load(archive, allow_pickle=False) as data:
-                predicted, _ = loaded.predict(data["observations"][:2], deterministic=True)
+                anchors = data["observations"][:2]
+                predicted, _ = loaded.predict(anchors, deterministic=True)
+            with contextlib.redirect_stdout(io.StringIO()):
+                continued = train(archive, root / "resumed", epochs=1, batch_size=16, parent=root / "policy",
+                                  gym_states=anchors, gym_routes=anchors, device=device)
+            self.assertEqual(continued["trainingDevice"]["effective"], device)
+            self.assertEqual(continued["gymRetention"]["parentActionAgreement"], 1.0)
             self.assertEqual(predicted.shape, (2, 4))
             self.assertTrue(((predicted >= 0) & (predicted < np.asarray([3, 3, 2, 2]))).all())
             with self.assertRaises(ValueError):
