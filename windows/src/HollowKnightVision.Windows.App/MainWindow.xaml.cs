@@ -920,11 +920,13 @@ public partial class MainWindow : Window
             new LabelingExampleStore(ExamplesRootText.Text), gameMode);
         menuStencilRecognizer = new WindowsMenuStencilRecognizer(ExamplesRootText.Text, initialization.LanguageIdentifier);
         ModelExamplesRootText.Text = ExamplesRootText.Text;
-        DatasetRootText.Text = IOPath.Combine(root, "training-v1", "datasets");
-        TrainingOutputText.Text = IOPath.Combine(root, "training-v1", "runs", Guid.NewGuid().ToString("D"));
+        var modelRoot = LabelingModelLifecycle.ResolveSupportRoot(root);
+        var runsRoot = IOPath.Combine(modelRoot, "training-v1", "runs");
+        DatasetRootText.Text = IOPath.Combine(modelRoot, "training-v1", "datasets");
+        TrainingOutputText.Text = IOPath.Combine(runsRoot, Guid.NewGuid().ToString("D"));
         modelLifecycle = new LabelingModelLifecycle(
-            new LabelingModelReviewStore(IOPath.Combine(root, "training-v1", "runs"), DatasetRootText.Text),
-            new LabelingModelVersionStore(IOPath.Combine(root, "models-v1")));
+            new LabelingModelReviewStore(runsRoot, DatasetRootText.Text),
+            new LabelingModelVersionStore(IOPath.Combine(modelRoot, "models-v1")));
         InitializeModels();
         AtlasOutputText.Text = IOPath.Combine(
             documents,

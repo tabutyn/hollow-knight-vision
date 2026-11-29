@@ -3,6 +3,24 @@ namespace HollowKnightVision.Windows.Core;
 /// <summary>The dashboard's model lifecycle, independent of WPF and live game state.</summary>
 public sealed class LabelingModelLifecycle(LabelingModelReviewStore reviews, LabelingModelVersionStore versions)
 {
+    // The configured application support folder may itself be a relocated library.
+    // Resolve that folder before appending any store, run, or manifest components.
+    public static string ResolveSupportRoot(string supportRoot)
+    {
+        var directory = new DirectoryInfo(supportRoot);
+        try
+        {
+            if (directory.Exists && directory.ResolveLinkTarget(returnFinalTarget: true) is DirectoryInfo target
+                && target.Exists)
+                return target.FullName;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            // Keep model-store error handling available when the target cannot be read.
+        }
+        return directory.FullName;
+    }
+
     public IReadOnlyList<LabelingModelCandidate> Candidates { get; private set; } = [];
     public void Refresh()
     {

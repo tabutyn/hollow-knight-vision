@@ -21,6 +21,7 @@ public static class GameplayGymObservationEncoder
         IReadOnlyList<string>? localizerOverrides = null, string? connectionsPath = null, AtlasPoint? fixedObjective = null)
     {
         if (BotPolicyContract.Names(version) is null) throw new InvalidDataException("Unknown observation schema.");
+        supportRoot = LabelingModelLifecycle.ResolveSupportRoot(supportRoot);
         var selection = SelectLocalizers(localizerOverrides);
         var (directories, artifacts) = DetectorRuns(supportRoot, detectorDirectory);
         using var detector = new OnnxObjectDetectorSet(directories, artifacts, calibrationOverrides: selection.Receipts);

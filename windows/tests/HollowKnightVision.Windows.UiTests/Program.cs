@@ -18,6 +18,7 @@ using HollowKnightVision.Windows.App;
 using HollowKnightVision.Windows.Core;
 using HollowKnightVision.Windows.Host;
 using HostProgram = HollowKnightVision.Windows.Host.Program;
+using Path = System.IO.Path;
 
 internal static class Program
 {
@@ -758,6 +759,7 @@ internal static class Program
             }
 
             var modelPath = store.ActiveModelArtifacts().Single().ModelPath;
+            VerifyRelocatedModelLibrary(root.FullName, point, modelPath);
             foreach (var badManifest in new[] { """{"modelFormat":"onnx"}""", "[]" })
             {
                 File.WriteAllText(System.IO.Path.Combine(System.IO.Path.GetDirectoryName(modelPath)!, "training.json"), badManifest);
@@ -771,6 +773,58 @@ internal static class Program
         finally
         {
             root.Delete(recursive: true);
+        }
+    }
+
+    private static void VerifyRelocatedModelLibrary(string physicalRoot, LabelingModelRestorePoint point, string modelPath)
+    {
+        var workspace = Directory.CreateTempSubdirectory("hkv-relocated-model-");
+        var alias = Path.Combine(workspace.FullName, "Library Link");
+        var nested = Path.Combine(workspace.FullName, "models-v1");
+        void CreateJunction(string path, string target)
+        {
+            using var process = Process.Start(new ProcessStartInfo("powershell.exe")
+            {
+                UseShellExecute = false, CreateNoWindow = true,
+                ArgumentList = { "-NoProfile", "-NonInteractive", "-Command",
+                    "$ErrorActionPreference='Stop'; New-Item -ItemType Junction -Path $env:HKV_TEST_LINK -Target $env:HKV_TEST_TARGET | Out-Null" },
+                Environment = { ["HKV_TEST_LINK"] = path, ["HKV_TEST_TARGET"] = target }
+            }) ?? throw new InvalidOperationException("Could not create the test library junction.");
+            process.WaitForExit();
+            Check(process.ExitCode == 0, "Could not create the test library junction.");
+        }
+        try
+        {
+            CreateJunction(alias, physicalRoot);
+            var window = new MainWindow(GameRuntimeMode.Modded, null, alias, workspace.FullName);
+            try
+            {
+                Check(window.TrainingControls.VersionText.Text == point.Version.DisplayName
+                    && window.VisionRunText.Text == Path.GetDirectoryName(modelPath),
+                    "The dashboard must load the selected detector through the application support junction.");
+                Check(window.DatasetRootText.Text == Path.Combine(physicalRoot, "training-v1", "datasets")
+                    && Path.GetDirectoryName(window.TrainingOutputText.Text) == Path.Combine(physicalRoot, "training-v1", "runs"),
+                    "The dashboard must write training outputs in the same library it reviews.");
+            }
+            finally { window.Close(); }
+
+            using var startup = AutoNavigationRunner.LoadStartupObjects(alias);
+            Check(startup?.HasModels == true, "Auto-navigation must load the selected Knight from the relocated library.");
+            var labels = Path.Combine(workspace.FullName, "labels.json");
+            new GroundTruthLineStore(labels).Save(new());
+            GameplayGymObservationEncoder.Run(BotPolicyContract.CurrentVersion, "", false, alias, labels,
+                TextReader.Null, TextWriter.Null);
+
+            CreateJunction(nested, Path.Combine(physicalRoot, "models-v1"));
+            using var invalid = AutoNavigationRunner.LoadStartupObjects(workspace.FullName);
+            Check(invalid is null, "A junction inside model storage must still be rejected.");
+            Console.WriteLine("PASS relocated model library in the dashboard, navigation and Game Play Gym");
+        }
+        finally
+        {
+            if (Directory.Exists(nested)) Directory.Delete(nested);
+            if (Directory.Exists(alias)) Directory.Delete(alias);
+            workspace.Delete(recursive: true);
         }
     }
 

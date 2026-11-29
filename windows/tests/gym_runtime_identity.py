@@ -33,12 +33,12 @@ def verify(host, root):
     write_json(detector / "training.json", manifest)
     (detector / "detector.onnx").write_bytes(b"unchanged model payload")
 
-    def fingerprint(domain="gameplay", override=None, localizers=()):
+    def fingerprint(domain="gameplay", override=None, localizers=(), library=support):
         environment = os.environ.copy()
         environment.pop("HKV_GYM_VISUAL_MODEL_DIR", None)
         if override is not None:
             environment["HKV_GYM_VISUAL_MODEL_DIR"] = str(override)
-        result = subprocess.run([host, "--gym-runtime-info", domain, game, support, *localizers],
+        result = subprocess.run([host, "--gym-runtime-info", domain, game, library, *localizers],
                                 capture_output=True, text=True, env=environment, timeout=30)
         assert result.returncode == 0, result.stderr
         return json.loads(result.stdout)
@@ -51,6 +51,25 @@ def verify(host, root):
     write_json(registry, state)
     gameplay = fingerprint()["visualDetectorAndHUD"]
     hacker = fingerprint("hacker")
+
+    # A relocated library contains the same model and stencils. Include a stencil
+    # input so a mix of canonical and aliased paths cannot reorder the digest.
+    language = support / "initialization-language-v1.txt"
+    language.write_text("en", encoding="utf-8")
+    linked = root / "Relocated Library"
+    if os.name == "nt":
+        import _winapi
+        _winapi.CreateJunction(str(support), str(linked))
+    else:
+        linked.symlink_to(support, target_is_directory=True)
+    try:
+        assert fingerprint(library=linked) == fingerprint()
+    finally:
+        if os.name == "nt":
+            linked.rmdir()
+        else:
+            linked.unlink()
+        language.unlink()
 
     restore["trainedClassIdentifiers"] = list(reversed(classes))
     record["developmentRunIdentifier"] = str(uuid4())

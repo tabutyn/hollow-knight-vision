@@ -16,6 +16,7 @@ internal sealed record GymRuntimeInfo(string VisionSource, string Receiver, stri
         var receiver = Convert.ToHexString(HashFile(HollowKnightGameLauncher.ReceiverAssembly(game)));
         if (domain == "hacker") return new(source, receiver, null);
 
+        supportRoot = LabelingModelLifecycle.ResolveSupportRoot(supportRoot);
         var selection = GameplayGymObservationEncoder.SelectLocalizers(localizerOverrides);
         var (runs, artifacts) = GameplayGymObservationEncoder.DetectorRuns(supportRoot, detectorOverride);
         var detectors = runs.Select(Path.GetFullPath).Distinct(StringComparer.OrdinalIgnoreCase)
