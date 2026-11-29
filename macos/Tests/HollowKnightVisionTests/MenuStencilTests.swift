@@ -67,6 +67,29 @@ final class MenuStencilTests: XCTestCase {
         XCTAssertFalse(MenuSelectorTextAlignmentPolicy.applies(context: .selectProfile, identifier: "select-profile.slot-1"))
     }
 
+    func testOfflineSelectionRequiresABracketedLabelOnTheDecorationsRow() {
+        func annotation(_ id: String, x: Double, y: Double, width: Double) -> LabelingExampleAnnotation {
+            .init(id: UUID(), classIdentifier: id, x: x / 640, y: y / 360,
+                  width: width / 640, height: 10.0 / 360)
+        }
+        let selector = LabelingClassIdentity.selectDecoration
+        let decorations = [annotation(selector, x: 168, y: 102, width: 12),
+                           annotation(selector, x: 460, y: 102, width: 12)]
+        func selection(_ styleY: Double) -> String? {
+            let labels = [annotation("extras.menu-style", x: 190, y: styleY, width: 72),
+                          annotation("extras.credits", x: 298, y: 130, width: 45)]
+            let manifest = LabelingExampleManifest(schemaVersion: 5, id: UUID(), imageIdentifier: UUID(),
+                imageFilename: "image.png", imageWidth: 640, imageHeight: 360, captureGroupIdentifier: UUID(),
+                contextIdentifier: "extras", annotations: labels + decorations, knownClassIdentifiers: nil,
+                completion: .draft, createdAt: Date())
+            let example = SavedLabelingExample(directoryURL: FileManager.default.temporaryDirectory, manifest: manifest)
+            return MenuStencilCatalog.selectedIdentifier(in: example, width: 640, height: 360)
+        }
+        XCTAssertNil(selection(71))
+        XCTAssertEqual(selection(108), "extras.menu-style")
+        XCTAssertNil(selection(109))
+    }
+
     private var examplesRoot: URL? {
         ProcessInfo.processInfo.environment["HKV_MENU_STENCIL_AUDIT"].map {
             URL(fileURLWithPath: $0, isDirectory: true)
