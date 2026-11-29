@@ -16,6 +16,7 @@ final class ObjectModelProbeTests: XCTestCase {
         try Data(manifest.utf8).write(to: run.appendingPathComponent("training.json"))
         let blank = try ObjectModelProbe.run([run.path])
         XCTAssertTrue(blank.ok)
+        XCTAssertTrue(blank.inferenceRan)
         XCTAssertEqual(blank.detections.map(\.classIdentifier), ["game.playable-knight"])
         XCTAssertEqual(try XCTUnwrap(blank.detections.first).confidence, 0.75, accuracy: 0.002)
         let image = run.appendingPathComponent("bright frame.png")
@@ -31,9 +32,29 @@ final class ObjectModelProbeTests: XCTestCase {
         XCTAssertEqual(box.box.x, 0.25, accuracy: 0.001)
         XCTAssertEqual(box.box.y, 0.30, accuracy: 0.001)
         XCTAssertThrowsError(try ObjectModelProbe.run([run.path, "--image", image.path + ".missing"]))
+        let library = run.appendingPathComponent("separate library")
+        let version = library.appendingPathComponent("models-v1/shared-object-model/v8.0")
+        try FileManager.default.createDirectory(at: version, withIntermediateDirectories: true)
+        try FileManager.default.copyItem(at: model, to: version.appendingPathComponent(model.lastPathComponent))
+        let id = UUID(), point = LabelingModelRestorePoint(classIdentifier: "shared-object-model",
+            version: .init(major: 8, minor: 0), sourceRunIdentifier: id, createdAt: Date(), modelFilename: model.lastPathComponent)
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        try encoder.encode(point).write(to: version.appendingPathComponent(LabelingModelVersionStore.restoreManifestFilename))
+        let disabled = try ObjectModelProbe.run([version.path])
+        XCTAssertFalse(disabled.inferenceRan)
+        XCTAssertTrue(disabled.detections.isEmpty)
+        let source = library.appendingPathComponent("training-v1/runs/" + id.uuidString.lowercased())
+        try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
+        let evidence = #"{"datasetIdentifier":"\#(UUID().uuidString)","trainedClassIdentifiers":["game.playable-knight"]}"#
+        try Data(evidence.utf8).write(to: source.appendingPathComponent("training.json"))
+        let restored = try ObjectModelProbe.run([version.path])
+        XCTAssertTrue(restored.inferenceRan)
+        XCTAssertEqual(restored.detections.map(\.classIdentifier), ["game.playable-knight"])
+
     }
 
-    func testMissingEvidenceAndInvalidArgumentsFailWithoutStartingTheApp() throws {
+    func testMissingModelAndInvalidArgumentsFailWithoutStartingTheApp() throws {
         let run = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: run) }
         try FileManager.default.createDirectory(at: run, withIntermediateDirectories: true)
