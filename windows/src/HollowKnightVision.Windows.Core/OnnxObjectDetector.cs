@@ -189,13 +189,21 @@ public static class DetectionDecoder
         && box.X + box.Width <= 1.000_001 && box.Y + box.Height <= 1.000_001;
 }
 
-/// <summary>CPU-only inference for trainer-produced Detector.onnx runs.</summary>
+/// <summary>Evaluates trained ONNX detectors, with the portable CPU session available for fallback.</summary>
 public sealed class OnnxObjectDetector : IDisposable
 {
     private const int InputWidth = FrameGeometry.ReferenceWidth;
     private const int InputHeight = FrameGeometry.ReferenceHeight;
     private readonly InferenceSession? session;
     private readonly OnnxActorCalibration? calibration;
+#if WINDOWS
+    private readonly object gpuGate = new();
+    private DirectXDetector? directX;
+#endif
+    private long acceleratedFrames;
+    public long AcceleratedFrames => Interlocked.Read(ref acceleratedFrames);
+    public string? AccelerationFailure { get; private set; }
+    public string InferenceBackend => session is null ? "skipped" : AcceleratedFrames > 0 && AccelerationFailure is null ? "windows-ml-directx" : "onnxruntime-cpu";
     private static readonly IReadOnlySet<string> CrawlidClass = new HashSet<string>([LiveActorConfirmation.Crawlid]);
 
     public OnnxObjectDetector(string runDirectory, LabelingModelSemanticVersion? modelVersion = null,
@@ -243,6 +251,13 @@ public sealed class OnnxObjectDetector : IDisposable
         if (useActorCalibrations)
             calibration = OnnxActorCalibration.Load(RunDirectory, SourceRun(root, sourceRunIdentifier),
                 TrainedClassIdentifiers, calibrationOverrides);
+#if WINDOWS
+        if (!string.Equals(Environment.GetEnvironmentVariable("HKV_DETECTOR_BACKEND"), "cpu", StringComparison.OrdinalIgnoreCase))
+        {
+            try { directX = new DirectXDetector(ModelPath); }
+            catch (Exception error) when (RecoverableProviderError(error)) { AccelerationFailure = error.Message; }
+        }
+#endif
     }
 
     public string RunDirectory { get; }
@@ -318,11 +333,44 @@ public sealed class OnnxObjectDetector : IDisposable
             [1, 3, InputHeight, InputWidth]);
         var inputs = new Dictionary<string, OrtValue> { ["image"] = inputValue };
         using var runOptions = new RunOptions();
+#if WINDOWS
+        (float[] Scores, long[] ScoreShape, float[] Boxes, long[] BoxShape)? gpuOutput = null;
+        lock (gpuGate)
+        {
+            if (directX is not null)
+            {
+                try
+                {
+                    var output = directX.Evaluate(input);
+                    if (acceleratedFrames == 0)
+                    {
+                        using var reference = loaded.Run(runOptions, inputs, ["scores", "boxes"]);
+                        if (!Matches(reference[0], output.Scores, output.ScoreShape)
+                            || !Matches(reference[1], output.Boxes, output.BoxShape))
+                            throw new InvalidDataException("The accelerated detector disagreed with the CPU reference.");
+                    }
+                    gpuOutput = output;
+                    Interlocked.Increment(ref acceleratedFrames);
+                }
+                catch (Exception error) when (RecoverableProviderError(error))
+                {
+                    AccelerationFailure = error.Message;
+                    directX.Dispose();
+                    directX = null;
+                }
+            }
+        }
+        if (gpuOutput is { } gpu)
+            return Decode(gpu.Scores, gpu.ScoreShape, gpu.Boxes, gpu.BoxShape, source.CaptureId, raw, inputs, runOptions);
+#endif
         using var outputs = loaded.Run(runOptions, inputs, ["scores", "boxes"]);
-        var scoreShape = outputs[0].GetTensorTypeAndShape().Shape;
-        var boxShape = outputs[1].GetTensorTypeAndShape().Shape;
-        var scores = outputs[0].GetTensorDataAsSpan<float>();
-        var boxes = outputs[1].GetTensorDataAsSpan<float>();
+        return Decode(outputs[0].GetTensorDataAsSpan<float>(), outputs[0].GetTensorTypeAndShape().Shape,
+            outputs[1].GetTensorDataAsSpan<float>(), outputs[1].GetTensorTypeAndShape().Shape, source.CaptureId, raw, inputs, runOptions);
+    }
+
+    private IReadOnlyList<ObjectDetection> Decode(ReadOnlySpan<float> scores, long[] scoreShape,
+        ReadOnlySpan<float> boxes, long[] boxShape, long captureId, bool raw, Dictionary<string, OrtValue> inputs, RunOptions runOptions)
+    {
         var detections = raw
             ? DetectionDecoder.DecodeRaw(
                 scores, scoreShape, boxes, boxShape, ClassIdentifiers, trainedClassIdentifiers: TrainedClassIdentifiers)
@@ -340,12 +388,29 @@ public sealed class OnnxObjectDetector : IDisposable
         }
         return detections.Select(item => item with
         {
-            SourceFrameIdentifier = source.CaptureId, ModelVersion = ModelVersion
+            SourceFrameIdentifier = captureId, ModelVersion = ModelVersion
         }).ToArray();
     }
 
+#if WINDOWS
+    private static bool Matches(OrtValue reference, float[] values, long[] shape)
+    {
+        if (!reference.GetTensorTypeAndShape().Shape.SequenceEqual(shape)) return false;
+        var expected = reference.GetTensorDataAsSpan<float>();
+        if (expected.Length != values.Length) return false;
+        for (var i = 0; i < expected.Length; i++)
+            if (!(Math.Abs(expected[i] - values[i]) <= 0.001f)) return false;
+        return true;
+    }
+
+    private static bool RecoverableProviderError(Exception error) =>
+        error is not (OutOfMemoryException or StackOverflowException or AccessViolationException);
+#endif
     public void Dispose()
     {
+#if WINDOWS
+        lock (gpuGate) { directX?.Dispose(); directX = null; }
+#endif
         calibration?.Dispose();
         session?.Dispose();
     }

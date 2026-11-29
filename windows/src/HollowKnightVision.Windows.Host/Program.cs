@@ -362,6 +362,8 @@ internal static class Program
                 var count = atlas ? policy.VerifyAtlasDirections(fixture) : policy.Verify(fixture);
                 (standardOutput ?? Console.Out).WriteLine(atlas
                     ? $"Verified {count} Atlas direction observations." : $"Verified {count} bot policy observations.");
+                if (BotNativePolicy.ComputeQualification is { } qualification)
+                    (standardOutput ?? Console.Out).WriteLine($"Policy compute: {qualification}. GPU layer dispatches: {BotNativePolicy.AcceleratedLayerDispatches}.");
                 return Task.FromResult(0);
             }
             catch (Exception error) when (error is InvalidDataException or IOException or UnauthorizedAccessException or JsonException or ArgumentException)
@@ -554,6 +556,9 @@ internal static class Program
                     classIdentifiers = detector.ClassIdentifiers,
                     trainedClassIdentifiers = detector.TrainedClassIdentifiers.Order(StringComparer.Ordinal),
                     inferenceRan,
+                    backend = detector.InferenceBackend,
+                    acceleratedFrames = detector.AcceleratedFrames,
+                    accelerationFailure = detector.AccelerationFailure,
                     elapsedMilliseconds = inferenceStopwatch.Elapsed.TotalMilliseconds,
                     detections
                 });
@@ -724,6 +729,9 @@ internal static class Program
                     classIdentifiers = detector.ClassIdentifiers,
                     trainedClassIdentifiers = detector.TrainedClassIdentifiers.Order(StringComparer.Ordinal),
                     inferenceRan,
+                    backend = detector.InferenceBackend,
+                    acceleratedFrames = detector.AcceleratedFrames,
+                    accelerationFailure = detector.AccelerationFailure,
                     elapsedMilliseconds = inferenceStopwatch.Elapsed.TotalMilliseconds,
                     detections
                 });

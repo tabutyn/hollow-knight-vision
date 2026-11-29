@@ -921,7 +921,7 @@ run manifest:
   -Iterations 100
 ```
 
-Run the exported detector against one live frame with CPU-only ONNX Runtime:
+Run the exported detector against one live frame:
 
 ```powershell
 ./artifacts/win-x64/HollowKnightVision.Windows.Host.exe `
@@ -994,8 +994,23 @@ Windows has implementations for atlas persistence, state management,
 ground/room editing, input-path recording, training and player operations.
 These surfaces do not establish full Mac parity: menu calibration, model review,
 live world tracking and other obligations remain in `mac-parity-audit.json`.
-The recorded real-game route acceptance gate is also outstanding. All current
-Windows analysis, training, tests, and published readiness probes are CPU-only.
+The recorded real-game route acceptance gate is also outstanding.
+
+Installed Windows detector sessions request the high-performance DirectX adapter
+through Windows ML and check their first score and box tensors against ONNX
+Runtime. Failed qualification or device loss switches that model to CPU. The
+model probe reports the backend, completed accelerated frames and any fallback
+reason. Set `HKV_DETECTOR_BACKEND=cpu` for a reference run.
+
+Large native policy networks qualify CUDA in the background. Weights and
+intermediate activations stay on the device across decisions. Automatic
+selection requires matching logits and at least a 10% improvement in warmed
+end-to-end layer evaluation. Small heads and unavailable devices use CPU.
+`HKV_POLICY_BACKEND=cpu` selects the reference evaluator. For a hardware
+audit, run the Windows core test executable with `--policy-gpu-audit` and
+the path to a native actor JSON export. This checks every action head on
+128 inputs and requires real CUDA dispatches. Ground-tracking measurements
+and the hardware-required test command are in [GPU_TRACKING_AUDIT.md](GPU_TRACKING_AUDIT.md).
 
 See [WINDOWS_PORT.md](../macos/WINDOWS_PORT.md) for the dependency
 audit and ordered port plan.
