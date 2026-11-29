@@ -160,6 +160,13 @@ enum ReplayDiagnosticOptions {
     static let continueAfterDivergence = automation && arguments.contains("--diagnostic-replay-continue")
 }
 
+enum PathReplayPolicy: String, CaseIterable {
+    case fullTrace = "record-only-diagnostic"
+    case stopOnDivergence = "stop"
+
+    static let automationDefault: Self = ReplayDiagnosticOptions.continueAfterDivergence ? .fullTrace : .stopOnDivergence
+}
+
 /// Inputs actually supplied to the capture-rate tracker, before the delayed
 /// ground solve completes. Recording these avoids reconstructing a different
 /// reliability decision or velocity seed from later worker results.
@@ -340,8 +347,6 @@ final class InputPathRecorder: @unchecked Sendable {
         metadata["lowResolutionFrameTrace"] = ReplayDiagnosticOptions.fullRateMotionTrace
             ? "64x36-capture-rate-measured-ground-reliability-v4"
             : "64x36-20hz-measured-ground-reliability-v3"
-        metadata["replayDivergencePolicy"] = ReplayDiagnosticOptions.continueAfterDivergence
-            ? "record-only-diagnostic" : "stop"
         metadata["coarseMotionInputs"] = "capture-time-completed-pose-v2"
         metadata["localMatchDiagnostics"] = "reference-v1"
         metadata["playbackDivergenceGuard"] =
@@ -363,6 +368,7 @@ final class InputPathRecorder: @unchecked Sendable {
         let sourcePathID: UUID?
         let replayIteration: Int?
         let startCheckpoint: RecordedGameCheckpoint?
+        var metadata: [String: String]
         var visualArchive: VisualReplayArchiveWriter?
         var events = [RecordedInputPathEvent]()
         var trackingSamples = [RecordedTrackingSample]()
@@ -390,10 +396,13 @@ final class InputPathRecorder: @unchecked Sendable {
         sourcePathID: UUID? = nil,
         replayIteration: Int? = nil,
         startCheckpoint: RecordedGameCheckpoint? = nil,
-        visualArchiveRootURL: URL? = nil
+        visualArchiveRootURL: URL? = nil,
+        replayPolicy: PathReplayPolicy = .automationDefault
     ) -> Bool {
         lock.withLock {
             guard session == nil else { return false }
+            var metadata = runtimeMetadata
+            metadata["replayDivergencePolicy"] = replayPolicy.rawValue
             session = Session(
                 id: id,
                 createdAt: createdAt,
@@ -401,12 +410,22 @@ final class InputPathRecorder: @unchecked Sendable {
                 sourcePathID: sourcePathID,
                 replayIteration: replayIteration,
                 startCheckpoint: startCheckpoint,
+                metadata: metadata,
                 visualArchive: visualArchiveRootURL.map {
-                    VisualReplayArchiveWriter(rootURL: $0, pathID: id, configuration: runtimeMetadata,
+                    VisualReplayArchiveWriter(rootURL: $0, pathID: id, configuration: metadata,
                         maximumPendingImages: 12)
                 }
             )
             return true
+        }
+    }
+
+    func recordReplayDivergence(_ decision: PlaybackDivergenceDecision) {
+        lock.withLock {
+            guard session?.sourcePathID != nil, session?.metadata["firstDivergence"] == nil else { return }
+            session?.metadata["firstDivergence"] = decision.cause.rawValue
+            session?.metadata["firstDivergenceScene"] = decision.sceneName
+            session?.metadata["firstDivergencePixels"] = String(Double(decision.errorPixels))
         }
     }
 
@@ -684,7 +703,7 @@ final class InputPathRecorder: @unchecked Sendable {
             coarseMotionSamples: current.coarseMotionSamples,
             lowResolutionFrames: current.lowResolutionFrames,
             loopClosures: current.loopClosures,
-            runtimeMetadata: runtimeMetadata,
+            runtimeMetadata: current.metadata,
             visualFrameArchive: current.visualArchive?.finish()
         )
     }

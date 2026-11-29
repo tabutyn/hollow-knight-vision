@@ -1910,10 +1910,21 @@ struct DashboardView: View {
                 Image(systemName: "exclamationmark.triangle.fill")
                     .foregroundStyle(.red).help(labelingSaveError)
             }
-            if PathRecordingPresentationPolicy.showsControl(
+            if model.gameMode == .modded && (model.isPathPlaybackActive || PathRecordingPresentationPolicy.showsControl(
                 workspace: workspace, recognizedContext: model.liveGameStatus
-            ) && model.gameMode == .modded {
+            )) {
                 pathRecordingButton
+                Button(model.isPathPlaybackActive ? "Stop Replay" : "Replay…") {
+                    if model.isPathPlaybackActive { model.togglePathRecording() }
+                    else { model.chooseAndReplayPath() }
+                }
+                .disabled(!model.isPathPlaybackActive && (!model.canStartPathRecording || model.isPathRecording))
+                .contextMenu {
+                    Picker("Replay evaluation", selection: $model.interactiveReplayPolicy) {
+                        Text("Record full replay").tag(PathReplayPolicy.fullTrace)
+                        Text("Stop when tracking diverges").tag(PathReplayPolicy.stopOnDivergence)
+                    }.disabled(model.isPathPlaybackActive)
+                }
             }
             if BotControlPresentationPolicy.shows(in: workspace) {
                 BotControlsView(model: model, domain: workspace == .hacker ? .hacker : .gameplay,

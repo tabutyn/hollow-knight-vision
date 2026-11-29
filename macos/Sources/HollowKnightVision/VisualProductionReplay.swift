@@ -57,7 +57,7 @@ enum VisualProductionReplay {
     }
 
     static func selectFrames(_ frames: [VisualReplayFrame], limit: Int?, allowIncomplete: Bool,
-                             schedule: FrameSchedule = .allFrames, stageEvents: [VisualReplayStageEvent] = []) throws -> FrameSelection {
+                             schedule: FrameSchedule = .visionFrames, stageEvents: [VisualReplayStageEvent] = []) throws -> FrameSelection {
         let selected = Array(frames.prefix(limit ?? frames.count))
         let missing = selected.filter { $0.fileName == nil }.map(\.index)
         guard allowIncomplete || missing.isEmpty else { throw VisualReplayArchiveError.incompleteArchive }
@@ -122,13 +122,13 @@ enum VisualProductionReplay {
         let startTimestamp = first.capturedAt - firstCoarse.offset
         return try evaluate(reader: reader, events: source.events, createdAt: source.createdAt,
                             startTimestamp: startTimestamp, outputURL: outputURL, frameLimit: limit,
-                            allowIncomplete: allowIncomplete, schedule: schedule ?? .allFrames)
+                            allowIncomplete: allowIncomplete, schedule: schedule ?? .visionFrames)
     }
 
     static func evaluate(reader: VisualReplayArchiveReader, events: [RecordedInputPathEvent],
                          createdAt: Date, startTimestamp: Double, outputURL: URL,
                          frameLimit: Int? = nil, allowIncomplete: Bool = false,
-                         schedule: FrameSchedule = .allFrames) throws -> VisualProductionReplayReport {
+                         schedule: FrameSchedule = .visionFrames) throws -> VisualProductionReplayReport {
         let selection = try selectFrames(reader.manifest.frames, limit: frameLimit, allowIncomplete: allowIncomplete,
                                          schedule: schedule, stageEvents: reader.manifest.stageEvents)
         guard !FileManager.default.fileExists(atPath: outputURL.path) else {

@@ -3,6 +3,21 @@ import XCTest
 @testable import HollowKnightVision
 
 final class InputPathRecorderTests: XCTestCase {
+    func testReplayPolicyAndFirstDivergenceBelongToTheCurrentRecording() throws {
+        let recorder = InputPathRecorder()
+        for policy in PathReplayPolicy.allCases {
+            XCTAssertTrue(recorder.start(at: 10, sourcePathID: UUID(), replayPolicy: policy))
+            for error in [200, 300] {
+                recorder.recordReplayDivergence(.init(cause: .poseError, errorPixels: CGFloat(error),
+                    thresholdPixels: 160, sceneName: "Tutorial_01", consecutiveSamples: 12, silenceSeconds: nil))
+            }
+            let metadata = try XCTUnwrap(recorder.stop(at: 11)?.runtimeMetadata)
+            XCTAssertEqual(metadata["replayDivergencePolicy"], policy.rawValue)
+            XCTAssertEqual(metadata["firstDivergencePixels"], "200.0")
+        }
+        XCTAssertTrue(recorder.start(at: 12))
+        XCTAssertNil(recorder.stop(at: 13)?.runtimeMetadata?["firstDivergence"])
+    }
     func testPhysicsPredictionIntervalSurvivesRoundTripWithoutPromotingPose() throws {
         let recorder = InputPathRecorder()
         recorder.start(at: 10)

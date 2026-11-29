@@ -39,6 +39,9 @@ final class VisualReplayArchiveTests: XCTestCase {
         let vision = try VisualProductionReplay.selectFrames(frames, limit: nil, allowIncomplete: false,
                                                               schedule: .visionFrames, stageEvents: stages)
         XCTAssertEqual(vision.available.map(\.index), [1, 2])
+        let normal = try VisualProductionReplay.selectFrames(frames, limit: nil, allowIncomplete: false,
+                                                              stageEvents: stages)
+        XCTAssertEqual(normal.available, vision.available)
         let all = try VisualProductionReplay.selectFrames(frames, limit: nil, allowIncomplete: false,
                                                            schedule: .allFrames, stageEvents: stages)
         XCTAssertEqual(all.available, frames)
