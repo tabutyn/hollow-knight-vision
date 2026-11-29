@@ -1,3 +1,12 @@
+function Get-HkvBotPython {
+  $root = Join-Path $env:LOCALAPPDATA 'HollowKnightVision\bot-v1\runtime'
+  $accelerated = Join-Path $root '.bot-venv-cu126\Scripts\python.exe'
+  $selection = Join-Path $root 'cu126-selected'
+  if ((Test-Path -LiteralPath $selection -PathType Leaf) -and
+      (Test-Path -LiteralPath $accelerated -PathType Leaf)) { return $accelerated }
+  return (Join-Path $root '.bot-venv\Scripts\python.exe')
+}
+
 function Wait-HkvTrainingStartSignal {
   if (-not $env:HKV_TRAINER_START_SIGNAL) { return }
   $signal = [Threading.EventWaitHandle]::OpenExisting($env:HKV_TRAINER_START_SIGNAL)

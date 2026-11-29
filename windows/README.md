@@ -983,7 +983,18 @@ $training = Join-Path $env:LOCALAPPDATA 'Programs\Hollow Knight Vision\training'
 & (Join-Path $training 'train-hacker-gym-windows.ps1') -Game 'C:\Games\Hollow Knight\hollow_knight.exe' --domain hacker --hours 1
 ```
 
-Use `--domain gameplay` for visual training or `--help` for shared Gym options.
+On NVIDIA machines, setup can install the official CUDA 12.6 PyTorch wheel in
+a separate bot environment. The download is about 2.9 GB. Setup verifies a
+CUDA matrix multiplication, dependencies and Gym startup before switching both
+training launchers. Automatic setup falls back to the CPU environment if CUDA
+qualification fails. Use `-TorchBuild cpu` or `-TorchBuild cu126` to select a
+build explicitly. An existing `HKV_BOT_PYTHON` override takes precedence when
+launching training.
+
+The shared trainer benchmarks the selected actor and workload before choosing
+a compute device. Its `trainingDevice` record contains the warmed CPU and
+accelerator times. Use `--domain gameplay` for visual training or `--help`
+for shared Gym options.
 The launcher uses the installed Host to follow the desktop's verified playback
 selection for that domain. It honors a manual rollback. Use `--base` to select
 a training parent explicitly. PPO proposals pass the shared comparison and

@@ -17,15 +17,16 @@ if (-not (Test-Path -LiteralPath $trainer -PathType Leaf)) {
 }
 $python = $env:HKV_BOT_PYTHON
 if (-not $python) {
-  $python = Join-Path $env:LOCALAPPDATA 'HollowKnightVision\bot-v1\runtime\.bot-venv\Scripts\python.exe'
+  $python = Get-HkvBotPython
   $ready = $false
   if (Test-Path -LiteralPath $python -PathType Leaf) {
     & $python -B -c 'import stable_baselines3'
     $ready = $LASTEXITCODE -eq 0
   }
   if (-not $ready) {
-    Write-Output 'Setting up the CPU bot trainer...'
+    Write-Output 'Setting up the bot trainer...'
     & (Join-Path $PSScriptRoot 'setup-bot-trainer-windows.ps1')
+    $python = Get-HkvBotPython
   }
 }
 if (-not (Test-Path -LiteralPath $python -PathType Leaf)) {
