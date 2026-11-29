@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -77,6 +78,57 @@ class LibraryTransferTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "checksum"):
             import_library(target, corrupt, "windows")
         self.assertFalse((target / "labeling-v1").exists())
+
+    def test_stencil_and_skill_round_trip_keeps_both_atlases_private(self):
+        capture = "menu-stencil-live-v1/captures/60987156-721f-4cb1-becc-ef84fb7a0a17"
+        receipt = f"{capture}/capture.json"
+        image = f"{capture}/image.png"
+        actors = [f"bot-v1/skill-actors/{domain}/{skill}.json"
+                  for domain in ("gameplay", "hacker") for skill in ("fight", "traverse")]
+        for name in [receipt, image, *actors]:
+            self.write(self.mac, name, "original " + name)
+        excluded = ["atlas-states-v1/state.json", "atlas-waypoints-v1.json",
+                    "hacker-atlas-v1/world/hacker.json", "live-world-v3/manifest.json",
+                    f"{capture}/authored-ground.json", f"{capture}/atlas.png",
+                    "menu-stencil-live-v1/captures/.staging-1/image.png",
+                    "bot-v1/skill-actors/hacker/path-connections.json"]
+        for name in excluded:
+            self.write(self.mac, name, "mac only")
+            self.write(self.windows, name, "windows only")
+        bundle = self.round_trip(self.mac, self.windows, "mac-captures")
+        with ZipFile(bundle) as archive:
+            self.assertEqual(set(archive.namelist()), {receipt, image, *actors, "transfer.json"})
+        for name in [receipt, image, *actors]:
+            self.assertEqual((self.windows / name).read_bytes(), (self.mac / name).read_bytes())
+        self.write(self.windows, actors[0], "retrained")
+        self.write(self.mac, actors[1], "independent retraining")
+        self.round_trip(self.windows, self.mac, "windows-skills")
+        self.assertEqual((self.mac / actors[0]).read_text(), "retrained")
+        self.assertEqual((self.mac / actors[1]).read_text(), "independent retraining")
+        for name in excluded:
+            self.assertEqual((self.mac / name).read_text(), "mac only")
+            self.assertEqual((self.windows / name).read_text(), "windows only")
+
+    def test_older_exporter_cannot_delete_training_files_it_never_exported(self):
+        actor = "bot-v1/skill-actors/hacker/traverse.json"
+        example = "labeling-v1/examples/first/image.png"
+        self.write(self.mac, actor, "trained")
+        self.write(self.mac, example, "original")
+        self.round_trip(self.mac, self.windows, "shared")
+        self.write(self.windows, example, "updated")
+        current = self.root / "current.hkvtraining"
+        export_library(self.windows, current)
+        older = self.root / "older.hkvtraining"
+        with ZipFile(current) as source, ZipFile(older, "w") as archive:
+            header = json.loads(source.read("transfer.json"))
+            header["schemaVersion"] = 1
+            del header["snapshot"]["files"][actor]
+            del header["modified"][actor]
+            archive.writestr("transfer.json", json.dumps(header))
+            archive.writestr(example, source.read(example))
+        import_library(self.mac, older, "mac")
+        self.assertEqual((self.mac / actor).read_text(), "trained")
+        self.assertEqual((self.mac / example).read_text(), "updated")
 
     def test_failed_commit_restores_replaced_files(self):
         example = "labeling-v1/examples/first/image.png"
