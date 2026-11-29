@@ -288,18 +288,23 @@ final class ThinkingInspector: ObservableObject {
     private var pending = [ThinkingFrame]()
     private var worker: Task<Void, Never>?
     private var revision = 0
-    enum MessageKind: String { case gameplay = "Gameplay", menu = "Menu" }
+    enum MessageKind: String { case gameplay = "Gameplay", menu = "Menu", transcription = "OCR transcription", questNotes = "Quest notes" }
 
     struct SentMessage {
         let kind: MessageKind
         let capturedAt: Date
         let system, user, schema: String
+        init(kind: MessageKind, capturedAt: Date = Date(), system: String, user: String, schema: String) {
+            self.kind = kind
+            self.capturedAt = capturedAt
+            self.system = system
+            self.user = user
+            self.schema = schema
+        }
+
         init(_ input: Input) {
-            kind = input.context.contract.menuPage == nil ? .gameplay : .menu
-            capturedAt = input.frame.capturedAt
-            system = input.context.system
-            user = input.context.user
-            schema = input.context.schemaText
+            self.init(kind: input.context.contract.menuPage == nil ? .gameplay : .menu, capturedAt: input.frame.capturedAt,
+                      system: input.context.system, user: input.context.user, schema: input.context.schemaText)
         }
 
         var transcript: String {
@@ -325,6 +330,11 @@ final class ThinkingInspector: ObservableObject {
          answer: @escaping Answer = { try await $0.answer(model: $1, context: $2) }) {
         self.directory = directory
         self.answer = answer
+    }
+
+    func record(_ message: SentMessage) {
+        sentMessages[message.kind] = message
+        latestMessageKind = message.kind
     }
 
     func save(_ result: Output) throws -> URL {
@@ -462,8 +472,7 @@ final class ThinkingInspector: ObservableObject {
                     guard reader.profile?.id == sample.profile, reader.playthroughGoal == sample.playthroughGoal else { continue }
                     status = "Choosing an action…"
                     let sent = SentMessage(prepared)
-                    sentMessages[sent.kind] = sent
-                    latestMessageKind = sent.kind
+                    record(sent)
                     let reply = try await answer(session, model, context)
                     try Task.checkCancellation()
                     guard session.model == model, reader.profile?.id == sample.profile else { continue }

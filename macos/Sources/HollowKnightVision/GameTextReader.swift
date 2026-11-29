@@ -15,6 +15,7 @@ struct RememberedGameText: Codable, Identifiable {
     var matchingVersion: Int?
     var otherContexts: [String]?
     var displayText: String { bestText ?? text }
+    var reviewedText: String { interpretation?.text ?? displayText }
 
     // Recurring English OCR fragments seen in title art, including during an unlabeled capture.
     static func isTitleArtifact(_ text: String, context: String, language: String) -> Bool {
@@ -193,6 +194,7 @@ actor GameTextNotebook {
             }
             if source.isPassage == true && row.isPassage != true { row.isPassage = true; changed = true }
         }
+        if previous != row.displayText || row.isPassage != rows[i].isPassage { row.interpretation = nil }
         rows[i] = row
         let retiredIDs = retired.map { rows[$0].id }
         for j in retired {
@@ -238,11 +240,13 @@ actor GameTextNotebook {
         revision += 1
     }
 
-    func interpret(_ corrections: [String: GameTextInterpretation]) throws {
+    func interpret(_ corrections: [String: GameTextInterpretation], observed: [String: String]? = nil) throws {
+        try Task.checkCancellation()
         var rows = try entries()
         var changed = false
         for i in rows.indices where rows[i].interpretation == nil {
-            if let correction = corrections[rows[i].id] {
+            let row = rows[i]
+            if let correction = corrections[row.id], observed == nil || observed?[row.id] == row.displayText {
                 rows[i].interpretation = correction
                 changed = true
             }
@@ -343,12 +347,27 @@ final class GameTextReader: ObservableObject {
     private let trace = GameTextScanTrace()
     private var notebook: GameTextNotebook
     private var openingSource: GameTextNotebook?
+    @Published private(set) var reviewStatus: String?
+    private var questContext: AtlasQuestContext
+    private var cachedQuestLog: AtlasQuestLog?
+    private var questLog: AtlasQuestLog {
+        if let cachedQuestLog { return cachedQuestLog }
+        let log = AtlasQuestLog(memory)
+        cachedQuestLog = log
+        return log
+    }
+
+    var questEvidence: String {
+        guard revision >= 0 else { return "" }
+        return questContext.selectionEvidence(questLog, goal: playthroughGoal.isEmpty ? BotSkillPlan.defaultObjective : playthroughGoal)
+    }
     private var revision = -1
     private var settledPassage: (context: String, language: String, lines: [String])?
 
     init(directory: URL = GameTextNotebook.directory, notebook: GameTextNotebook? = nil) {
         self.directory = directory
         self.notebook = notebook ?? GameTextNotebook()
+        questContext = AtlasQuestContext(notebookURL: notebook?.url)
     }
 
     func selectProfile(_ next: SaveProfileAtlas?) {
@@ -357,6 +376,10 @@ final class GameTextReader: ObservableObject {
         profile = next
         loggedText = []
         notebook = next.map { GameTextNotebook(url: directory.appendingPathComponent($0.id.uuidString + ".json")) } ?? GameTextNotebook()
+        questContext.invalidate()
+        questContext = AtlasQuestContext(notebookURL: notebook.url)
+        cachedQuestLog = nil
+        reviewStatus = nil
         revision = -1
         memory = []
         entries = []
@@ -400,7 +423,14 @@ final class GameTextReader: ObservableObject {
         let snapshot = try await source.snapshot()
         guard !Task.isCancelled, notebook === source, snapshot.revision > revision else { return }
         revision = snapshot.revision
-        memory = snapshot.rows.filter(\.isReadable)
+        let readable = snapshot.rows.filter(\.isReadable)
+        if cachedQuestLog != nil && !memory.elementsEqual(readable, by: {
+            $0.reviewedText == $1.reviewedText && $0.context == $1.context && $0.interpretation?.label == $1.interpretation?.label
+        }) {
+            questContext.invalidate()
+            cachedQuestLog = nil
+        }
+        memory = readable
         entries = GameTextLogEntry.current(memory)
         let lines = entries.prefix(4).map { $0.reading.displayText }
         if lines != loggedText { loggedText = lines }
@@ -568,5 +598,95 @@ final class GameTextReader: ObservableObject {
         }
         let result = try? await Self.recognize(image, language: language, context: context)
         return result?.readableLines.map(\.text) ?? []
+    }
+}
+
+extension GameTextReader {
+    struct ReviewBatch {
+        var attempted = Set<String>()
+        var limit = 4
+
+        func next(_ rows: [RememberedGameText]) -> [RememberedGameText] {
+            var batch = [RememberedGameText](), characters = 0
+            for row in rows where !attempted.contains(row.id) {
+                let length = row.displayText.count
+                if batch.count == limit || (!batch.isEmpty && characters + length > 1000) { break }
+                batch.append(row)
+                characters += length
+            }
+            return batch
+        }
+    }
+
+    /// One pass through the same reader, model transport and checkpoint used by the dashboard.
+    func reviewBatch(_ batch: inout ReviewBatch,
+                     find: () async throws -> NotebookReviewClient?) async throws -> Int {
+        let source = notebook
+        func requireCurrent() throws {
+            try Task.checkCancellation()
+            guard source === notebook else { throw CancellationError() }
+        }
+        try await refresh(source)
+        try requireCurrent()
+        let pending = memory.filter { $0.interpretation == nil }
+        guard !pending.isEmpty || questContext.needsReview(questLog) else {
+            if reviewStatus != nil { reviewStatus = nil }
+            return 3
+        }
+        let rows = batch.next(pending)
+        if !pending.isEmpty, rows.isEmpty {
+            batch.attempted.removeAll()
+            if !questContext.needsReview(questLog) { return 30 }
+        }
+        let resident = try await find()
+        try requireCurrent()
+        guard let client = resident else {
+            reviewStatus = "OCR captured. Waiting for a loaded Ollama model."
+            return 12
+        }
+        if !rows.isEmpty {
+            reviewStatus = "Proofreading with " + client.resident.model.title + "…"
+            batch.attempted.formUnion(rows.map(\.id))
+            let edits = try await GameTextCleanup.correct(rows, with: client, existing: entries.map(\.reading))
+            try requireCurrent()
+            let observed = Dictionary(uniqueKeysWithValues: rows.map { ($0.id, $0.displayText) })
+            try await source.interpret(edits, observed: observed)
+            try await refresh(source)
+            try requireCurrent()
+        }
+        if questContext.needsReview(questLog) {
+            reviewStatus = "Updating quest notes with " + client.resident.model.title + "…"
+            _ = try await questContext.prepare(questLog) { notes, page in
+                let next = try await AtlasQuestContext.revise(notes, page: page, client: client)
+                try requireCurrent()
+                // OCR may have merged rows while the model was answering. Recheck citations before committing.
+                try await self.refresh(source)
+                try requireCurrent()
+                return next
+            }
+        }
+        reviewStatus = nil
+        return rows.isEmpty ? 3 : 1
+    }
+
+    func monitorReview(enabled: Bool, find: () async throws -> NotebookReviewClient?) async {
+        reviewStatus = nil
+        guard enabled else { return }
+        let source = notebook
+        var batch = ReviewBatch()
+        while !Task.isCancelled, source === notebook {
+            let delay: Int
+            do { delay = try await reviewBatch(&batch, find: find) }
+            catch is CancellationError {
+                guard !Task.isCancelled, source === notebook else { return }
+                delay = 1
+            } catch {
+                guard !Task.isCancelled, source === notebook else { return }
+                batch.limit = 1
+                reviewStatus = "Proofreading paused. " + error.localizedDescription
+                delay = 20
+            }
+            do { try await Task.sleep(for: .seconds(delay)) } catch { return }
+        }
     }
 }

@@ -10,7 +10,7 @@ struct ThinkingContextPanel: View {
     let readsText: Bool
     private enum Tab: String, CaseIterable { case context = "Context", screenshot = "Screenshot", json = "JSON" }
     @State private var tab = Tab.context
-    private enum Message: String, CaseIterable { case current = "Latest request", gameplay = "Gameplay", menu = "Menu" }
+    private enum Message: String, CaseIterable { case current = "Latest request", gameplay = "Gameplay", menu = "Menu", transcription = "OCR transcription", questNotes = "Quest notes" }
     @State private var message = Message.current
     @State private var includeReference = false
 
@@ -92,7 +92,9 @@ struct ThinkingContextPanel: View {
                         CopyTextButton(title: "Copy schema explorer", text: text)
                         if let kind = selectedKind {
                             if let sent = inspector.sentMessages[kind] {
-                                Toggle("Include reference schema", isOn: $includeReference).toggleStyle(.checkbox).font(.caption2)
+                                if kind == .gameplay || kind == .menu {
+                                    Toggle("Include reference schema", isOn: $includeReference).toggleStyle(.checkbox).font(.caption2)
+                                }
                                 Text(kind.rawValue + " · " + sent.capturedAt.formatted(date: .omitted, time: .standard)).font(.caption2)
                             }
                             SelectableTranscript(text: text, label: "Schema explorer")
@@ -108,11 +110,16 @@ struct ThinkingContextPanel: View {
         case .current: inspector.latestMessageKind
         case .gameplay: .gameplay
         case .menu: .menu
+        case .transcription: .transcription
+        case .questNotes: .questNotes
         }
     }
 
     private var explorerText: String {
         guard let kind = selectedKind else { return "" }
+        if kind == .transcription || kind == .questNotes {
+            return inspector.sentMessages[kind]?.transcript ?? "Waiting for the first request."
+        }
         if let sent = inspector.sentMessages[kind], !includeReference { return sent.transcript }
         let reference = Self.pretty(kind == .gameplay ? ThinkingPolicyContract.policySchemaText : ThinkingPolicyContract.menuSchemaText)
         let request = inspector.sentMessages[kind]?.transcript ?? "Waiting for the first request."
