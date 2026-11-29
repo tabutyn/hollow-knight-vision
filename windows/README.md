@@ -1,10 +1,11 @@
 # Hollow Knight Vision Windows lab
 
 This is the native Windows host and desktop lab for Hollow Knight Vision. It
-builds without Apple frameworks. NVIDIA CUDA accelerates ground-patch matching;
-the desktop capture stream uses Windows Graphics Capture and Direct3D 11.
-Normalization, atlas composition, ONNX inference, dataset export, and training
-remain on CPU. A missing or failed CUDA device falls back to CPU without claiming GPU use.
+uses Windows Graphics Capture and Direct3D 11 for desktop capture. Ground-patch
+matching and large native bot policies can use CUDA. Object detection can use
+Windows ML on DirectX after checking its outputs against the ONNX CPU reference.
+The bot trainer measures CPU and CUDA on the requested workload. Normalization,
+Atlas composition and dataset export run on CPU.
 
 Implemented now:
 
