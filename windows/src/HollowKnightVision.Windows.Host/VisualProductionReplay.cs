@@ -57,7 +57,7 @@ internal sealed record VisualProductionReplayOptions(
 
 internal sealed record VisualProductionReplayReport(int SchemaVersion,
     [property: JsonPropertyName("sourcePathID")] Guid SourcePathId, int Frames, int ArchiveFrameCount,
-    int SelectedFrameCount, int SkippedBeforeVision, IReadOnlyList<int> MissingFrameIndices, bool ArchiveComplete,
+    int SelectedFrameCount, int SkippedBeforeVision, IReadOnlyList<int> MissingFrameIndices, bool ArchiveComplete, string FrameSchedule,
     int MaskInputs, int CarriedMaskInputs, int GroundVerifiedFrames, int CommittedFrames, int WorldObservations, int AtlasTiles,
     double ElapsedSeconds, double FramesPerSecond, string VisualDigest, string CoarseVisualDigest, string WorldDigest,
     string AtlasDigest, string WorldDirectory, string OutputPath, string WorldSnapshotPath, string DiagnosticsPath,
@@ -326,7 +326,8 @@ internal static class VisualProductionReplay
         var tracePath = new RecordedInputPathStore(output).Save(trace);
         var tileDigest = WriteAtlas(atlas, Path.Combine(output, "atlas"));
         var report = new VisualProductionReplayReport(3, source.Id, frames.Length, manifest.Frames.Count, selected.Length,
-            available.Length - frames.Length, missing, archive.Complete, masksUsed, carriedMasksUsed, groundVerified, committed,
+            available.Length - frames.Length, missing, archive.Complete, options.ReplayAllFrames ? "allFrames" : "visionFrames",
+            masksUsed, carriedMasksUsed, groundVerified, committed,
             snapshot.Observations.Count, atlas.TileCount, elapsed, frames.Length / Math.Max(.001, elapsed),
             Hex(visualDigest.GetHashAndReset()), Hex(coarseDigest.GetHashAndReset()), Hex(SHA256.HashData(snapshotBytes)),
             tileDigest, worldDirectory, tracePath, snapshotPath, diagnosticsPath, "capture-uptime",

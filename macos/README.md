@@ -270,7 +270,20 @@ python3 test-analyze-input-paths.py
 ```
 
 Live input replay stores its settling and measured Atlases under `replay-atlases-v1`
-beside the active Auto Save. Press **K** to stop replay. Vision reopens your Auto Save
+beside Auto Save. In Modded Gameplay or Hacker, choose **Replay…** and select a recording
+with a start checkpoint. The button’s context menu offers **Record full replay** (the
+interactive default) and **Stop when tracking diverges**. A full trace records the first
+divergence in the saved input path’s runtime metadata.
+Choose **Step 1s** to inspect the same recording one second at a time with a
+controlled-frame receiver. Each tick needs a matching rendered frame within
+5 px and 33.33 ms of processing. A missing frame or failed measurement stops
+the step. The game stays paused for inspection. Click **Step 1s** for the next
+second or **Stop Replay** to leave. **Retry step**, or selecting the same recording
+again, rechecks the accepted seconds from the recorded start before testing the
+next second. The Replay menu also offers **Restart steps from the beginning…**.
+**Show step reports in Finder** in the
+Replay menu opens the score files and accepted checkpoints for this run.
+Press **K** to stop replay. Vision reopens your Auto Save
 when replay finishes, stops or fails. Set `HKV_LIVE_WORLD_ROOT` to an absolute scratch
 directory when the whole Vision session needs its own storage.
 Frame truth is diagnostic only. The independent Hacker atlas and manual ground
@@ -394,9 +407,8 @@ python3 macos/score-visual-replay.py \
   --replay '/absolute/path/to/new-replay-directory'
 ```
 
-Use `--visual-replay-all-frames` on both platforms to feed every archived image.
-Use `--visual-replay-vision-frames` on Mac to replay the frames that reached
-vision during capture, matching the Windows default. Older archives without stage
+Both platforms replay the frames that reached vision during capture by default.
+Use `--visual-replay-all-frames` to feed every archived image. Older archives without stage
 markers use all available images. Add `--visual-replay-frame-limit 600` for a
 short smoke check. The driver validates
 image hashes, starts a fresh tracker/atlas, freezes archived visual masks/tuning,

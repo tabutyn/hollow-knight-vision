@@ -18,6 +18,7 @@ enum ReceiverControlProtocol {
     static let pointerCapability = "pointer-events-v1"
     static let playerCheckpointCapability = "player-checkpoint-v1"
     static let playerPosePlaybackCapability = "player-pose-playback-v1"
+    static let controlledReplayCapability = "controlled-frame-replay-v1"
     static let groundTruthCapability = "ground-truth-telemetry-v1"
     static let hackerActorsCapability = "hacker-actor-telemetry-v1"
     static let roomResetCapability = "room-entrance-reset-v1"
@@ -385,17 +386,20 @@ struct ReceiverPlayerPoseCommand: Codable, Equatable, Sendable {
     let facingRight: Bool
     let grounded: Bool
 
-    init(sessionID: UUID, sequence: UInt64, sample: ReceiverGroundTruthSample) {
+    init(sessionID: UUID, sequence: UInt64, sample: ReceiverGroundTruthSample,
+         towards next: ReceiverGroundTruthSample? = nil, fraction: Double = 0) {
         version = ReceiverControlProtocol.version
         type = "playerPose"
         self.sessionID = sessionID
         self.sequence = sequence
         sceneName = sample.sceneName
-        heroX = sample.heroX
-        heroY = sample.heroY
-        heroZ = sample.heroZ
-        velocityX = sample.velocityX
-        velocityY = sample.velocityY
+        let end = next ?? sample
+        func mix(_ a: Double, _ b: Double) -> Double { a + (b - a) * fraction }
+        heroX = mix(sample.heroX, end.heroX)
+        heroY = mix(sample.heroY, end.heroY)
+        heroZ = mix(sample.heroZ, end.heroZ)
+        velocityX = mix(sample.velocityX, end.velocityX)
+        velocityY = mix(sample.velocityY, end.velocityY)
         facingRight = sample.facingRight
         grounded = sample.grounded
     }
@@ -474,6 +478,7 @@ struct ReceiverGroundTruthSample: Codable, Equatable, Sendable {
     var actors: ReceiverActorTelemetry? = nil
     var blueHealthOutcomes: BotBlueHealthOutcomes? = nil
     var atlasGameplayActive: Bool? = nil
+    var controlledFrameID: UUID? = nil
 
     var hasFiniteCoordinates: Bool {
         let values = [
@@ -834,7 +839,7 @@ enum InputBridgeWireCodec {
         try JSONDecoder().decode(ReceiverGroundTruthSample.self, from: line)
     }
 
-    private static func encodeControl<T: Encodable>(_ value: T) throws -> Data {
+    static func encodeControl<T: Encodable>(_ value: T) throws -> Data {
         var data = try JSONEncoder().encode(value)
         data.append(0x0A)
         return data

@@ -348,6 +348,36 @@ final class PlaybackDivergenceMonitorTests: XCTestCase {
         XCTAssertEqual(decision?.errorPixels ?? .nan, 60, accuracy: 0.001)
     }
 
+    func testStepScoreNeedsTheAcknowledgedCommandAndMatchingRenderedFrame() throws {
+        let monitor = PlaybackDivergenceMonitor()
+        monitor.prepare(controlledSteps: true)
+        monitor.beginEvaluation(at: 0)
+        _ = monitor.appendGroundTruth(sample(frame: 1, cameraX: 10), observedAt: 0, frameSize: frameSize)
+        _ = monitor.appendVision(frameKey: 1, cameraPosition: CGPoint(x: 100, y: 0), observedAt: 0,
+                                 isTransitioning: false, processingMilliseconds: 5)
+        let id = UUID()
+        var measured = sample(frame: 20, cameraX: 13)
+        measured.controlledFrameID = id
+        let ack = ControlledFrameAck(version: 2, sessionID: measured.sessionID, commandID: id,
+                                     accepted: true, unityFrame: 19, deltaSeconds: 1 / 30, failure: nil)
+        _ = monitor.appendGroundTruth(measured, observedAt: 1, frameSize: frameSize)
+        _ = monitor.appendVision(frameKey: 20, cameraPosition: .zero, observedAt: 1, isTransitioning: false)
+        _ = monitor.appendVision(frameKey: 19, cameraPosition: .zero, observedAt: 1, isTransitioning: false,
+                                 processingMilliseconds: 1)
+        XCTAssertNil(monitor.score(for: ack))
+        _ = monitor.appendVision(frameKey: 20, cameraPosition: CGPoint(x: 109, y: 0), observedAt: 1.03,
+                                 isTransitioning: false, processingMilliseconds: 10)
+        let result = try XCTUnwrap(monitor.score(for: ack))
+        XCTAssertEqual(result.cameraErrorPixels, 6, accuracy: 0.001)
+        XCTAssertThrowsError(try result.check())
+        XCTAssertNil(monitor.score(for: .init(version: 2, sessionID: measured.sessionID, commandID: UUID(),
+                                               accepted: true, unityFrame: 19, deltaSeconds: 1 / 30, failure: nil)))
+        XCTAssertNil(monitor.score(for: .init(version: 2, sessionID: measured.sessionID, commandID: id,
+                                               accepted: true, unityFrame: 21, deltaSeconds: 1 / 30, failure: nil)))
+        XCTAssertThrowsError(try ReplayStepScore(commandID: id, unityFrame: 20, cameraErrorPixels: 0, processingMilliseconds: 34).check())
+        XCTAssertNoThrow(try ReplayStepScore(commandID: id, unityFrame: 20, cameraErrorPixels: 5, processingMilliseconds: 30).check())
+    }
+
     private func pair(
         _ monitor: PlaybackDivergenceMonitor,
         frame: Int64,

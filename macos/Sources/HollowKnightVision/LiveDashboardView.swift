@@ -104,6 +104,10 @@ struct LiveAtlasPathFrameEvidence {
 }
 
 enum PathRecordingPresentationPolicy {
+    static func showsReplay(workspace: DashboardWorkspace, mode: HollowKnightRuntimeMode, active: Bool) -> Bool {
+        mode == .modded && (active || workspace == .gameplay || workspace == .hacker)
+    }
+
     static func showsControl(
         workspace: DashboardWorkspace,
         recognizedContext: String?
@@ -1910,10 +1914,40 @@ struct DashboardView: View {
                 Image(systemName: "exclamationmark.triangle.fill")
                     .foregroundStyle(.red).help(labelingSaveError)
             }
-            if PathRecordingPresentationPolicy.showsControl(
-                workspace: workspace, recognizedContext: model.liveGameStatus
-            ) && model.gameMode == .modded {
-                pathRecordingButton
+            if PathRecordingPresentationPolicy.showsReplay(workspace: workspace, mode: model.gameMode,
+                                                          active: model.isPathPlaybackActive) {
+                if PathRecordingPresentationPolicy.showsControl(workspace: workspace, recognizedContext: model.liveGameStatus) {
+                    pathRecordingButton
+                }
+                Button(model.isPathPlaybackActive ? "Stop Replay" : "Replay…") {
+                    if model.isPathPlaybackActive { model.togglePathRecording() }
+                    else { model.chooseAndReplayPath() }
+                }
+                .disabled(!model.isPathPlaybackActive && (!model.canStartPathRecording || model.isPathRecording))
+                .contextMenu {
+                    Picker("Replay evaluation", selection: $model.interactiveReplayPolicy) {
+                        Text("Record full replay").tag(PathReplayPolicy.fullTrace)
+                        Text("Stop when tracking diverges").tag(PathReplayPolicy.stopOnDivergence)
+                    }.disabled(model.isPathPlaybackActive)
+                    Button("Restart steps from the beginning…") {
+                        model.chooseAndReplayPath(stepping: true, restartSteps: true)
+                    }.disabled(model.isPathPlaybackActive || !model.canStartPathRecording || model.isPathRecording
+                               || !model.receiverCapabilities.contains(ReceiverControlProtocol.controlledReplayCapability))
+                    if let directory = model.replayStepsDirectory {
+                        Button("Show step reports in Finder") { NSWorkspace.shared.open(directory) }
+                    }
+                }
+                Button(model.canRetryReplayStep ? "Retry step" : "Step 1s") {
+                    if model.canRetryReplayStep { model.retryReplayStep() }
+                    else if model.isPathPlaybackActive { model.advanceReplayStep() }
+                    else { model.chooseAndReplayPath(stepping: true) }
+                }
+                .disabled(model.isPathPlaybackActive ? !(model.canAdvanceReplayStep || model.canRetryReplayStep)
+                    : !model.canStartPathRecording || model.isPathRecording
+                      || !model.receiverCapabilities.contains(ReceiverControlProtocol.controlledReplayCapability))
+                if let status = model.replayStepStatus {
+                    Text(status).font(.caption).lineLimit(1).help(status)
+                }
             }
             if BotControlPresentationPolicy.shows(in: workspace) {
                 BotControlsView(model: model, domain: workspace == .hacker ? .hacker : .gameplay,

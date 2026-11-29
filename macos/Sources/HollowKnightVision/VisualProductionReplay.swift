@@ -8,6 +8,7 @@ struct VisualProductionReplayReport: Codable {
     let frames: Int
     let archiveFrameCount: Int
     let selectedFrameCount: Int
+    let skippedBeforeVision: Int
     let missingFrameIndices: [Int]
     let archiveComplete: Bool
     let frameSchedule: VisualProductionReplay.FrameSchedule
@@ -54,10 +55,11 @@ enum VisualProductionReplay {
         let available: [VisualReplayFrame]
         let missingIndices: [Int]
         let selectedCount: Int
+        var skippedBeforeVision: Int { selectedCount - missingIndices.count - available.count }
     }
 
     static func selectFrames(_ frames: [VisualReplayFrame], limit: Int?, allowIncomplete: Bool,
-                             schedule: FrameSchedule = .allFrames, stageEvents: [VisualReplayStageEvent] = []) throws -> FrameSelection {
+                             schedule: FrameSchedule = .visionFrames, stageEvents: [VisualReplayStageEvent] = []) throws -> FrameSelection {
         let selected = Array(frames.prefix(limit ?? frames.count))
         let missing = selected.filter { $0.fileName == nil }.map(\.index)
         guard allowIncomplete || missing.isEmpty else { throw VisualReplayArchiveError.incompleteArchive }
@@ -122,13 +124,13 @@ enum VisualProductionReplay {
         let startTimestamp = first.capturedAt - firstCoarse.offset
         return try evaluate(reader: reader, events: source.events, createdAt: source.createdAt,
                             startTimestamp: startTimestamp, outputURL: outputURL, frameLimit: limit,
-                            allowIncomplete: allowIncomplete, schedule: schedule ?? .allFrames)
+                            allowIncomplete: allowIncomplete, schedule: schedule ?? .visionFrames)
     }
 
     static func evaluate(reader: VisualReplayArchiveReader, events: [RecordedInputPathEvent],
                          createdAt: Date, startTimestamp: Double, outputURL: URL,
                          frameLimit: Int? = nil, allowIncomplete: Bool = false,
-                         schedule: FrameSchedule = .allFrames) throws -> VisualProductionReplayReport {
+                         schedule: FrameSchedule = .visionFrames) throws -> VisualProductionReplayReport {
         let selection = try selectFrames(reader.manifest.frames, limit: frameLimit, allowIncomplete: allowIncomplete,
                                          schedule: schedule, stageEvents: reader.manifest.stageEvents)
         guard !FileManager.default.fileExists(atPath: outputURL.path) else {
@@ -220,7 +222,8 @@ enum VisualProductionReplay {
         let worldDigest = SHA256.hash(data: snapshotData).map { String(format: "%02x", $0) }.joined()
         let report = VisualProductionReplayReport(schemaVersion: 3, sourcePathID: reader.manifest.pathID,
             frames: frames.count, archiveFrameCount: reader.manifest.frames.count,
-            selectedFrameCount: selection.selectedCount, missingFrameIndices: selection.missingIndices,
+            selectedFrameCount: selection.selectedCount, skippedBeforeVision: selection.skippedBeforeVision,
+            missingFrameIndices: selection.missingIndices,
             archiveComplete: reader.manifest.summary.complete, frameSchedule: schedule,
             maskInputs: frames.filter { inputByFrame[FrameKey($0.captureGeneration, $0.captureTimestamp)] != nil }.count,
             elapsedSeconds: elapsed,

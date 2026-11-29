@@ -43,15 +43,20 @@ struct GamePathPlaybackCommand: Equatable {
 
     let fileName: String
     let iteration: Int
+    let controlledSteps: Bool
 
     init(fileName: String, iteration: Int) {
         self.fileName = fileName
         self.iteration = iteration
+        controlledSteps = false
     }
 
     init?(serialized: String) {
-        guard serialized.hasPrefix(Self.serializedPrefix) else { return nil }
-        let payload = serialized.dropFirst(Self.serializedPrefix.count)
+        let stepPrefix = "step-path:"
+        controlledSteps = serialized.hasPrefix(stepPrefix)
+        let prefix = controlledSteps ? stepPrefix : Self.serializedPrefix
+        guard serialized.hasPrefix(prefix) else { return nil }
+        let payload = serialized.dropFirst(prefix.count)
         let components = payload.split(separator: ":", omittingEmptySubsequences: false)
         guard components.count == 2,
               let iteration = Int(components[1]), (1...10_000).contains(iteration)
@@ -214,6 +219,8 @@ final class GameControlForwarder {
     private var automationPulseActive = false
     private var pathPlaybackGeneration: UInt64 = 0
     private var pathPlaybackActive = false
+    private var stepOwnsPause = false
+    private var pendingStep: (command: ControlledFrameCommand, reply: CheckedContinuation<ControlledFrameAck, Error>)?
     private var botLease = BotInputLease()
     private var pathPlaybackCompletion: ((Bool) -> Void)?
     private let backgroundPathPlayback = ProcessInfo.processInfo.arguments.contains("--enable-automation-control")
@@ -364,7 +371,7 @@ final class GameControlForwarder {
 
     func setLabelPauseActive(_ active: Bool) {
         stateQueue.async { [weak self] in
-            guard let self else { return }
+            guard let self, !self.stepOwnsPause else { return }
             guard self.started, self.transportReady, self.pauseCapabilityAvailable else {
                 self.publishPauseState(.unavailable)
                 return
@@ -483,12 +490,14 @@ final class GameControlForwarder {
 
     @discardableResult
     func capturePlayerCheckpoint(
+        controlledStep: Bool = false,
         completion: @escaping (RecordedGameCheckpoint?, String?) -> Void
     ) -> Bool {
         stateQueue.sync {
             guard started, transportReady, playerCheckpointCapabilityAvailable,
                   let controlSessionID, pendingCheckpointCommands.isEmpty,
-                  !pauseDesired, !pauseConfirmed, !pathPlaybackActive, botLease.sessionID == nil,
+                  (controlledStep ? stepOwnsPause && pauseConfirmed && pathPlaybackActive
+                                  : !pauseDesired && !pauseConfirmed && !pathPlaybackActive), botLease.sessionID == nil,
                   sender.heldButtons.isEmpty else { return false }
             let command = ReceiverCheckpointCommand.capture(sessionID: controlSessionID)
             pendingCheckpointCommands[command.commandID] = PendingCheckpointCommand { acknowledgement in
@@ -518,13 +527,15 @@ final class GameControlForwarder {
     @discardableResult
     func restorePlayerCheckpoint(
         _ checkpoint: RecordedGameCheckpoint,
+        controlledStep: Bool = false,
         completion: @escaping (Bool, String?) -> Void
     ) -> Bool {
         guard checkpoint.hasFiniteCoordinates else { return false }
         return stateQueue.sync {
             guard started, transportReady, playerCheckpointCapabilityAvailable,
                   let controlSessionID, pendingCheckpointCommands.isEmpty,
-                  !pauseDesired, !pauseConfirmed, !pathPlaybackActive, botLease.sessionID == nil else { return false }
+                  (controlledStep ? stepOwnsPause && pauseConfirmed && pathPlaybackActive
+                                  : !pauseDesired && !pauseConfirmed && !pathPlaybackActive), botLease.sessionID == nil else { return false }
             awaitingFreshPress = true
             physicalKeyReconciler.reset()
             sendLocked(sender.releaseAll())
@@ -934,6 +945,7 @@ final class GameControlForwarder {
     private func requireFreshPresses() { stateQueue.async { [weak self] in self?.awaitingFreshPress = true } }
 
     private func releaseAllLocked(reason: String = "Controls released") {
+        leaveControlledClockLocked()
         let heldButtons = sender.heldButtons
         let botSession = botLease.sessionID
         botLease.end()
@@ -1047,6 +1059,13 @@ final class GameControlForwarder {
             case "captureCheckpointAck", "restoreCheckpointAck":
                 guard let acknowledgement = try? InputBridgeWireCodec.decodeCheckpointAcknowledgement(line: Data(line)) else { continue }
                 consumeCheckpointAcknowledgementLocked(acknowledgement)
+            case "controlledFrameAck":
+                if let ack = try? JSONDecoder().decode(ControlledFrameAck.self, from: line),
+                   let pending = pendingStep, ack.sessionID == pending.command.sessionID,
+                   ack.commandID == pending.command.commandID {
+                    pendingStep = nil
+                    pending.reply.resume(with: Result { try ack.validate(for: pending.command); return ack })
+                }
             case "playerOpsAck":
                 guard let acknowledgement = try? InputBridgeWireCodec
                     .decodePlayerOpsAcknowledgement(line: Data(line)) else { continue }
@@ -1111,6 +1130,11 @@ final class GameControlForwarder {
     private func consumePauseAcknowledgementLocked(_ acknowledgement: ReceiverPauseAcknowledgement) {
         guard acknowledgement.version == ReceiverControlProtocol.version,
               acknowledgement.sessionID == controlSessionID else { return }
+        if stepOwnsPause {
+            // Keep the live capture pipeline running while the receiver advances controlled ticks.
+            pauseConfirmed = acknowledgement.paused
+            return
+        }
         switch acknowledgement.type {
         case "pauseAck":
             pauseConfirmed = acknowledgement.paused
@@ -1238,23 +1262,7 @@ final class GameControlForwarder {
 
     private func sendControlLocked<T: Encodable>(_ message: T) {
         guard transportReady, let connection else { return }
-        let data: Data?
-        if let request = message as? ReceiverCapabilityRequest {
-            data = try? InputBridgeWireCodec.encode(request)
-        } else if let command = message as? ReceiverPauseCommand {
-            data = try? InputBridgeWireCodec.encode(command)
-        } else if let command = message as? ReceiverPointerCommand {
-            data = try? InputBridgeWireCodec.encode(command)
-        } else if let command = message as? ReceiverCheckpointCommand {
-            data = try? InputBridgeWireCodec.encode(command)
-        } else if let command = message as? ReceiverPlayerPoseCommand {
-            data = try? InputBridgeWireCodec.encode(command)
-        } else if let command = message as? ReceiverPlayerOpsCommand {
-            data = try? InputBridgeWireCodec.encode(command)
-        } else {
-            data = nil
-        }
-        guard let data else { return }
+        guard let data = try? InputBridgeWireCodec.encodeControl(message) else { return }
         connection.send(content: data, completion: .contentProcessed { [weak self, weak connection] error in
             guard error != nil, let self else { return }
             self.stateQueue.async {
@@ -1266,6 +1274,7 @@ final class GameControlForwarder {
 
     private func handleDisconnectedLocked() {
         guard connection != nil else { return }
+        leaveControlledClockLocked(disconnected: true)
         let botSession = botLease.sessionID
         botLease.end()
         if let botSession {
@@ -1430,6 +1439,7 @@ final class GameControlForwarder {
 
     private func finishPathPlaybackLocked(generation: UInt64, completed: Bool) {
         guard pathPlaybackActive, pathPlaybackGeneration == generation else { return }
+        leaveControlledClockLocked()
         let completion = pathPlaybackCompletion
         let heldButtons = sender.heldButtons
         pathPlaybackActive = false
@@ -1796,5 +1806,63 @@ final class GameControlForwarder {
             let bundle = application.bundleIdentifier?.lowercased() ?? ""
             return name == "hollow knight" || (bundle.contains("hollowknight") && !bundle.contains("vision"))
         }
+    }
+}
+
+extension GameControlForwarder {
+    func beginControlledReplay(onEnd: @escaping (Bool) -> Void) -> Bool {
+        stateQueue.sync {
+            guard transportReady, pauseCapabilityAvailable, playerCheckpointCapabilityAvailable,
+                  playerPosePlaybackCapabilityAvailable, controlSessionID != nil,
+                  !pathPlaybackActive, !pauseDesired, !pauseConfirmed, !automatedTapInFlight,
+                  !automationPulseActive, botLease.sessionID == nil, sender.heldButtons.isEmpty else { return false }
+            pathPlaybackGeneration &+= 1
+            pathPlaybackActive = true
+            stepOwnsPause = true
+            pathPlaybackCompletion = onEnd
+            pauseDesired = true
+            sendLocked(sender.releaseAll())
+            sendPauseLocked()
+            return true
+        }
+    }
+
+    var controlledPauseIsReady: Bool { stateQueue.sync { stepOwnsPause && pauseConfirmed } }
+
+    var hasPendingCheckpoint: Bool { stateQueue.sync { !pendingCheckpointCommands.isEmpty } }
+
+    func advanceControlledReplay(_ tick: ReplayTick?) async throws -> ControlledFrameAck {
+        try await withCheckedThrowingContinuation { reply in
+            stateQueue.async { [self] in
+                guard stepOwnsPause, pauseConfirmed, let session = controlSessionID, pendingStep == nil else {
+                    reply.resume(throwing: ReplayStepFailure("The mod is no longer paused for step replay."))
+                    return
+                }
+                let command = ControlledFrameCommand(sessionID: session, sequence: nextPlayerPoseSequence, tick: tick)
+                nextPlayerPoseSequence &+= 1
+                pendingStep = (command, reply)
+                sendControlLocked(command)
+                stateQueue.asyncAfter(deadline: .now() + 8) { [weak self] in
+                    guard let self, let pending = self.pendingStep,
+                          pending.command.commandID == command.commandID else { return }
+                    self.pendingStep = nil
+                    pending.reply.resume(throwing: ReplayStepFailure("The mod did not acknowledge the controlled frame."))
+                }
+            }
+        }
+    }
+
+    private func leaveControlledClockLocked(disconnected: Bool = false) {
+        guard stepOwnsPause else { return }
+        stepOwnsPause = false
+        pendingStep?.reply.resume(throwing: ReplayStepFailure("Step replay ended."))
+        pendingStep = nil
+        if !disconnected, let session = controlSessionID {
+            sendControlLocked(ControlledFrameCommand(sessionID: session, sequence: nextPlayerPoseSequence, tick: nil))
+            nextPlayerPoseSequence &+= 1
+            sendResumeLocked()
+        }
+        pauseDesired = false
+        pauseConfirmed = false
     }
 }

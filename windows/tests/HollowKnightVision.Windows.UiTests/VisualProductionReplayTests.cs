@@ -80,7 +80,14 @@ internal static class VisualProductionReplayTests
             using var report = JsonDocument.Parse(firstOutput.ToString());
             var first = report.RootElement;
             Check(first.GetProperty("frames").GetInt32() == 74);
+            Check(first.GetProperty("frameSchedule").GetString() == "visionFrames");
             Check(first.GetProperty("skippedBeforeVision").GetInt32() == 1);
+            using var allOutput = new StringWriter();
+            Check(await RunHost(allOutput, "--replay-visual-archive", source, "--visual-replay-output", Path.Combine(root, "all"),
+                "--visual-replay-all-frames", "--visual-replay-frame-limit", "2", "--visual-replay-allow-incomplete") == 0, errors.ToString());
+            using var all = JsonDocument.Parse(allOutput.ToString());
+            Check(all.RootElement.GetProperty("frameSchedule").GetString() == "allFrames"
+                && all.RootElement.GetProperty("frames").GetInt32() == 2 && all.RootElement.GetProperty("skippedBeforeVision").GetInt32() == 0);
             Check(first.GetProperty("missingFrameIndices").EnumerateArray().Single().GetInt32() == 75);
             Check(first.GetProperty("maskInputs").GetInt32() == 69);
             Check(first.GetProperty("carriedMaskInputs").GetInt32() == 2);

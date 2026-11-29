@@ -3,6 +3,136 @@ import XCTest
 @testable import HollowKnightVision
 
 final class InputPathRecorderTests: XCTestCase {
+    private final class StepFixture: ControlledReplayReceiver, ControlledReplayMeasurements {
+        let controlledPauseIsReady = true, hasAlignedFrame = true
+        var failAt: Int?
+        var ticks = [Int]()
+        var boundaries = 0
+        var restores = 0
+        let session = UUID()
+
+        func advanceControlledReplay(_ tick: ReplayTick?) async throws -> ControlledFrameAck {
+            if let tick { ticks.append(tick.index) } else { boundaries += 1 }
+            return .init(version: 2, sessionID: session, commandID: UUID(), accepted: true,
+                         unityFrame: Int64(ticks.count), deltaSeconds: tick?.delta ?? 0, failure: nil)
+        }
+
+        func score(for ack: ControlledFrameAck) -> ReplayStepScore? {
+            .init(commandID: ack.commandID, unityFrame: ack.unityFrame,
+                  cameraErrorPixels: ticks.last == failAt ? 6 : 1, processingMilliseconds: 2)
+        }
+
+        func capturePlayerCheckpoint(controlledStep: Bool,
+                                     completion: @escaping (RecordedGameCheckpoint?, String?) -> Void) -> Bool {
+            completion(.init(sceneName: "Town", heroX: 0, heroY: 0, heroZ: 0, velocityX: 0, velocityY: 0,
+                             facingRight: true, grounded: true, cameraX: 0, cameraY: 0, cameraZ: 0,
+                             cameraTargetX: 0, cameraTargetY: 0, cameraTargetZ: 0, sceneMasks: []), nil)
+            return true
+        }
+
+        func restorePlayerCheckpoint(_ checkpoint: RecordedGameCheckpoint, controlledStep: Bool,
+                                     completion: @escaping (Bool, String?) -> Void) -> Bool {
+            XCTAssertTrue(controlledStep)
+            restores += 1
+            completion(true, nil)
+            return true
+        }
+    }
+
+    @MainActor
+    func testStepFailurePreservesThePassedBoundaryAndRetryRemeasuresEveryTick() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = RecordedInputPath(id: UUID(), createdAt: Date(), duration: 1.05, startCheckpoint: makeCheckpoint(), events: [], trackingSamples: [],
+            groundTruthSamples: [.init(offset: 0, receivedTimestamp: 5, sample: makeGroundTruth(sequence: 1))])
+        let progress = root.appendingPathComponent("progress")
+        let attempt = root.appendingPathComponent("first")
+        let fixture = StepFixture()
+        fixture.failAt = 31
+        let paused = expectation(description: "first second paused")
+        let failed = expectation(description: "next second failed")
+        let session = try ControlledReplaySession(path: source, directory: attempt, progressRoot: progress,
+            restart: false, controls: fixture, monitor: fixture) { _, phase in
+                if phase == .paused { paused.fulfill() }
+                if phase == .failed { failed.fulfill() }
+            }
+        session.advance()
+        await fulfillment(of: [paused], timeout: 3)
+        XCTAssertEqual(fixture.ticks, Array(0..<30))
+        session.advance()
+        await fulfillment(of: [failed], timeout: 3)
+        XCTAssertEqual(fixture.boundaries, 2)
+        XCTAssertEqual(fixture.restores, 1)
+        let detail = try JSONDecoder().decode(ReplayStepReport.self,
+            from: Data(contentsOf: attempt.appendingPathComponent("second-0002.json")))
+        XCTAssertNotNil(detail.failure)
+        XCTAssertNil(detail.endCheckpoint)
+        let retried = expectation(description: "rechecked previous and passed final partial second")
+        let retry = StepFixture()
+        let next = try ControlledReplaySession(path: source, directory: root.appendingPathComponent("next"),
+            progressRoot: progress, restart: false, controls: retry, monitor: retry) { _, phase in
+                if phase == .passed { retried.fulfill() }
+            }
+        next.advance()
+        await fulfillment(of: [retried], timeout: 3)
+        XCTAssertEqual(retry.ticks, Array(0..<32))
+        XCTAssertEqual(retry.boundaries, 2)
+    }
+
+    func testControlledReplayKeepsHeldKeysAcrossSecondsAndUsesTheFinalPartialTick() throws {
+        let pose = RecordedGroundTruthSample(offset: 0, receivedTimestamp: 5, sample: makeGroundTruth(sequence: 1))
+        let source = RecordedInputPath(id: UUID(), createdAt: Date(), duration: 1.01, events: [
+            .init(offset: 0.9, button: .right, transition: .pressed),
+            .init(offset: 1.01, button: .right, transition: .released)
+        ], trackingSamples: [], groundTruthSamples: [pose])
+        var timeline = try ReplayStepTimeline(path: source)
+        var ticks = [ReplayTick]()
+        while let tick = try timeline.next() { ticks.append(tick) }
+        XCTAssertEqual(ticks.count, 31)
+        XCTAssertTrue(ticks[26].buttons.isEmpty)
+        XCTAssertEqual(ticks[29].buttons, .right)
+        XCTAssertEqual(ticks[30].buttons, .right)
+        XCTAssertEqual(ticks[30].delta, 0.01, accuracy: 1e-9)
+        let command = ControlledFrameCommand(sessionID: UUID(), sequence: 15, tick: ticks[30])
+        let data = try InputBridgeWireCodec.encodeControl(command)
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        XCTAssertEqual(json["type"] as? String, "controlledFrame")
+        XCTAssertEqual(json["heldButtons"] as? Int, 2)
+        let sentPose = try XCTUnwrap(json["pose"] as? [String: Any])
+        XCTAssertEqual(sentPose["sequence"] as? Int, 15)
+        XCTAssertNil(sentPose["cameraX"])
+        let ack = ControlledFrameAck(version: 2, sessionID: command.sessionID, commandID: command.commandID,
+                                     accepted: true, unityFrame: 42, deltaSeconds: 0.01, failure: nil)
+        XCTAssertNoThrow(try ack.validate(for: command))
+        XCTAssertThrowsError(try ack.validate(for: ControlledFrameCommand(sessionID: command.sessionID, sequence: 16, tick: nil)))
+    }
+
+    func testControlledReplayRejectsMissingPosesAndRoomInterpolation() throws {
+        let a = RecordedGroundTruthSample(offset: 0, receivedTimestamp: 5, sample: makeGroundTruth(sequence: 1))
+        let b = RecordedGroundTruthSample(offset: 0.1, receivedTimestamp: 5.1, sample: makeGroundTruth(sequence: 2, sceneName: "Town"))
+        func path(_ poses: [RecordedGroundTruthSample]) -> RecordedInputPath {
+            .init(id: UUID(), createdAt: Date(), duration: 0.1, events: [], trackingSamples: [], groundTruthSamples: poses)
+        }
+        XCTAssertThrowsError(try ReplayStepTimeline(path: path([])))
+        var timeline = try ReplayStepTimeline(path: path([a, b]))
+        XCTAssertThrowsError(try timeline.next())
+    }
+
+    func testReplayPolicyAndFirstDivergenceBelongToTheCurrentRecording() throws {
+        let recorder = InputPathRecorder()
+        for policy in PathReplayPolicy.allCases {
+            XCTAssertTrue(recorder.start(at: 10, sourcePathID: UUID(), replayPolicy: policy))
+            for error in [200, 300] {
+                recorder.recordReplayDivergence(.init(cause: .poseError, errorPixels: CGFloat(error),
+                    thresholdPixels: 160, sceneName: "Tutorial_01", consecutiveSamples: 12, silenceSeconds: nil))
+            }
+            let metadata = try XCTUnwrap(recorder.stop(at: 11)?.runtimeMetadata)
+            XCTAssertEqual(metadata["replayDivergencePolicy"], policy.rawValue)
+            XCTAssertEqual(metadata["firstDivergencePixels"], "200.0")
+        }
+        XCTAssertTrue(recorder.start(at: 12))
+        XCTAssertNil(recorder.stop(at: 13)?.runtimeMetadata?["firstDivergence"])
+    }
     func testPhysicsPredictionIntervalSurvivesRoundTripWithoutPromotingPose() throws {
         let recorder = InputPathRecorder()
         recorder.start(at: 10)
@@ -565,6 +695,8 @@ final class InputPathRecorderTests: XCTestCase {
             GamePathPlaybackCommand(fileName: name, iteration: 101)
         )
         XCTAssertNil(GamePathPlaybackCommand(serialized: "replay-path:\(name):10001"))
+        XCTAssertEqual(GamePathPlaybackCommand(serialized: "step-path:\(name):1")?.controlledSteps, true)
+        XCTAssertNil(GamePathPlaybackCommand(serialized: "step-path:../\(name):1"))
     }
 
     private func makeCheckpoint() -> RecordedGameCheckpoint {

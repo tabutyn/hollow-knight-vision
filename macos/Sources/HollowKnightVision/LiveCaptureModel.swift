@@ -5,6 +5,7 @@ import CoreImage
 import CoreMedia
 import OSLog
 import ScreenCaptureKit
+import UniformTypeIdentifiers
 
 /// Live capture and workspaces, with independent vision and Hacker atlases.
 final class LiveCaptureModel: NSObject, ObservableObject, @unchecked Sendable {
@@ -127,6 +128,16 @@ final class LiveCaptureModel: NSObject, ObservableObject, @unchecked Sendable {
     @Published private(set) var pathRecordingStartedAt: Date?
     @Published private(set) var lastRecordedPathURL: URL?
     @Published private(set) var pathRecordingIssue: String?
+    @Published var interactiveReplayPolicy = PathReplayPolicy.fullTrace
+    private var activeReplayPolicy = PathReplayPolicy.automationDefault
+    private var replaySteps: ControlledReplaySession?
+    private var stepReplaySource: RecordedInputPath?
+    private var retryAfterReplay: RecordedInputPath?
+    private var restartStepProgress = false
+    @Published private(set) var canRetryReplayStep = false
+    @Published private(set) var replayStepStatus: String?
+    @Published private(set) var canAdvanceReplayStep = false
+    @Published private(set) var replayStepsDirectory: URL?
     @Published var playerTestDraft = PlayerTestState.defaults
     @Published var randomizePlayerStateAfterLabel = true {
         didSet {
@@ -751,6 +762,7 @@ final class LiveCaptureModel: NSObject, ObservableObject, @unchecked Sendable {
         let capturedAt: TimeInterval
         let generation: UInt64
         var hudStencil: HUDStencilResult? = nil
+        var controlledFrameKey: Int? = nil
         var menuStencil: MenuStencilResult? = nil
         var horizontalInput: VisualRoomDirection? = nil
         var jumpHeld = false
@@ -2427,11 +2439,52 @@ final class LiveCaptureModel: NSObject, ObservableObject, @unchecked Sendable {
                 pathRecordingIssue = "Path has no saved start position; record a new path"
                 return false
             }
-            return restoreAndStartPathPlayback(path, iteration: command.iteration)
+            if command.controlledSteps {
+                guard receiverCapabilities.contains(ReceiverControlProtocol.controlledReplayCapability) else { return false }
+                _ = try ReplayStepTimeline(path: path)
+            }
+            return restoreAndStartPathPlayback(path, iteration: command.iteration,
+                                              policy: command.controlledSteps ? .controlledSteps : .automationDefault)
         } catch {
             pathRecordingIssue = "Path playback failed: \(error.localizedDescription)"
             inputPathLog.error("playback load failed error=\(error.localizedDescription, privacy: .public)")
             return false
+        }
+    }
+
+    func chooseAndReplayPath(stepping: Bool = false, restartSteps: Bool = false) {
+        guard canStartPathRecording, !isPathRecording else { return }
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.json]
+        panel.directoryURL = inputPathStore.rootURL
+        panel.prompt = "Replay"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        let policy: PathReplayPolicy = stepping ? .controlledSteps : interactiveReplayPolicy
+        isPathCheckpointPending = true
+        inputPathStoreQueue.async { [weak self] in
+            guard let self else { return }
+            let result = Result { try self.inputPathStore.load(from: url) }
+            DispatchQueue.main.async {
+                self.isPathCheckpointPending = false
+                do {
+                    let path = try result.get()
+                    guard path.startCheckpoint != nil, GameControlForwarder.isValidPlaybackPath(path) else {
+                        self.pathRecordingIssue = "Choose a valid recording with a start checkpoint."
+                        return
+                    }
+                    if stepping {
+                        guard self.receiverCapabilities.contains(ReceiverControlProtocol.controlledReplayCapability) else {
+                            self.pathRecordingIssue = "Step replay needs a receiver with controlled-frame support."
+                            return
+                        }
+                        _ = try ReplayStepTimeline(path: path)
+                        self.restartStepProgress = restartSteps
+                    }
+                    if !self.restoreAndStartPathPlayback(path, iteration: 1, policy: policy) {
+                        self.pathRecordingIssue = "Replay needs idle controls in Modded gameplay."
+                    }
+                } catch { self.pathRecordingIssue = error.localizedDescription }
+            }
         }
     }
 
@@ -2495,7 +2548,8 @@ final class LiveCaptureModel: NSObject, ObservableObject, @unchecked Sendable {
 
     func restoreAndStartPathPlayback(
         _ path: RecordedInputPath,
-        iteration: Int
+        iteration: Int,
+        policy: PathReplayPolicy = .automationDefault
     ) -> Bool {
         guard path.startCheckpoint != nil, canStartPathRecording, !isPathRecording,
               !atlasManagementBusy, !switchingProfileAtlas, !hackerAtlasManagementBusy, pathReplayAtlas == nil,
@@ -2504,6 +2558,7 @@ final class LiveCaptureModel: NSObject, ObservableObject, @unchecked Sendable {
             .appendingPathComponent("replay-atlases-v1", isDirectory: true)
             .appendingPathComponent(UUID().uuidString, isDirectory: true)
         let atlas = PathReplayAtlas(autoSave: autoSave, directory: directory)
+        activeReplayPolicy = policy
         pathReplayAtlas = atlas
         replayAtlasIsolated.withLock { $0 = true }
         isPathCheckpointPending = true
@@ -2512,7 +2567,7 @@ final class LiveCaptureModel: NSObject, ObservableObject, @unchecked Sendable {
         pathRecordingStartedAt = nil
         pathRecordingIssue = nil
         pathPlaybackAbortIssue = nil
-        playbackDivergenceMonitor.prepare()
+        playbackDivergenceMonitor.prepare(controlledSteps: policy == .controlledSteps)
         gameControlForwarder.setRenderFrameMarkerEnabled(true)
         setPlaybackPreparationCapturePaused(true)
         // Keep preparation and measured captures in separate scratch worlds.
@@ -2522,7 +2577,8 @@ final class LiveCaptureModel: NSObject, ObservableObject, @unchecked Sendable {
                 sampleQueue.sync {}
                 visionQueue.sync {}
                 hackerAtlasQueue.sync {}
-                return try atlasPipeline.switchWorld(to: atlas.settling, createIfMissing: true)
+                return try atlasPipeline.switchWorld(to: policy == .controlledSteps ? atlas.run : atlas.settling,
+                                                     createIfMissing: true)
             },
             completion: { [weak self] resetError in
                 guard let self, self.isPathPlaybackActive,
@@ -2535,7 +2591,14 @@ final class LiveCaptureModel: NSObject, ObservableObject, @unchecked Sendable {
                 self.inputPathLog.notice(
                     "fresh atlas source=\(path.id.uuidString, privacy: .public) iteration=\(iteration, privacy: .public)"
                 )
-                self.restoreOnceAfterAtlasReset(path, atlas: atlas, iteration: iteration)
+                if policy == .controlledSteps {
+                    self.isPathCheckpointPending = false
+                    if !MainActor.assumeIsolated({ self.startControlledReplay(path) }) {
+                        self.abortPathPlayback(self.pathRecordingIssue ?? "The receiver could not start step replay.")
+                    }
+                } else {
+                    self.restoreOnceAfterAtlasReset(path, atlas: atlas, iteration: iteration)
+                }
             }
         )
         return true
@@ -2606,6 +2669,15 @@ final class LiveCaptureModel: NSObject, ObservableObject, @unchecked Sendable {
     private func endPathPlayback(issue: String?) {
         guard let atlas = pathReplayAtlas, !pathPlaybackFinishing else { return }
         pathPlaybackFinishing = true
+        if replaySteps != nil {
+            MainActor.assumeIsolated { replaySteps?.cancel() }
+            replaySteps = nil
+            stepReplaySource = nil
+            canRetryReplayStep = false
+            canAdvanceReplayStep = false
+            replayStepStatus = nil
+            gameControlForwarder.cancelPathPlayback()
+        }
         pathPlaybackIteration = nil
         pathPlaybackAbortIssue = nil
         pathRecordingIssue = issue
@@ -2617,7 +2689,7 @@ final class LiveCaptureModel: NSObject, ObservableObject, @unchecked Sendable {
     }
 
     private func restoreAutoSaveAfterReplay(_ atlas: PathReplayAtlas) {
-        if atlasManagementBusy || replayCheckpointInFlight {
+        if atlasManagementBusy || replayCheckpointInFlight || gameControlForwarder.hasPendingCheckpoint {
             // A stop can arrive while opening a scratch store or moving the game.
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
                 self?.restoreAutoSaveAfterReplay(atlas)
@@ -2638,6 +2710,12 @@ final class LiveCaptureModel: NSObject, ObservableObject, @unchecked Sendable {
             self.isPathPlaybackActive = false
             self.pathRecordingStartedAt = nil
             self.setPlaybackPreparationCapturePaused(false)
+            if let source = self.retryAfterReplay {
+                self.retryAfterReplay = nil
+                if !self.restoreAndStartPathPlayback(source, iteration: 1, policy: .controlledSteps) {
+                    self.pathRecordingIssue = "Retry needs idle controls in Modded gameplay."
+                }
+            }
         }
         guard atlasPipeline.activeAutoSaveRootURL != atlas.autoSave else {
             restored(nil)
@@ -2821,7 +2899,8 @@ final class LiveCaptureModel: NSObject, ObservableObject, @unchecked Sendable {
             sourcePathID: path.id,
             replayIteration: iteration,
             startCheckpoint: path.startCheckpoint,
-            visualArchiveRootURL: inputPathStore.rootURL
+            visualArchiveRootURL: inputPathStore.rootURL,
+            replayPolicy: activeReplayPolicy
         ) else { return false }
         isPathRecording = true
         pathRecordingStartedAt = createdAt
@@ -2840,6 +2919,57 @@ final class LiveCaptureModel: NSObject, ObservableObject, @unchecked Sendable {
             "playback started source=\(path.id.uuidString, privacy: .public) iteration=\(iteration, privacy: .public) duration=\(path.duration, privacy: .public)"
         )
         return true
+    }
+
+    @MainActor
+    private func startControlledReplay(_ path: RecordedInputPath) -> Bool {
+        guard let atlas = pathReplayAtlas else { return false }
+        do {
+            let directory = atlas.directory.appendingPathComponent("steps", isDirectory: true)
+            let progress = atlas.directory.deletingLastPathComponent().appendingPathComponent("step-progress", isDirectory: true)
+            let session = try ControlledReplaySession(path: path, directory: directory,
+                                                       progressRoot: progress, restart: restartStepProgress,
+                                                       controls: gameControlForwarder,
+                                                       monitor: playbackDivergenceMonitor, restored: { [weak self] in
+                guard let self else { return }
+                await withCheckedContinuation { done in
+                    self.visionQueue.async {
+                        self.gameStartupCoordinator.restoreGameplaySession()
+                        self.playbackDivergenceMonitor.beginEvaluation(at: ProcessInfo.processInfo.systemUptime)
+                        done.resume()
+                    }
+                }
+            }) { [weak self] status, phase in
+                guard let self else { return }
+                self.replayStepStatus = status
+                self.canAdvanceReplayStep = phase == .paused
+                self.canRetryReplayStep = phase == .failed
+                self.setPlaybackPreparationCapturePaused(phase != .checking)
+            }
+            restartStepProgress = false
+            guard gameControlForwarder.beginControlledReplay(onEnd: { [weak self, weak session] completed in
+                guard let self, let session, self.replaySteps === session else { return }
+                self.endPathPlayback(issue: completed ? nil : "Step replay interrupted. Controls released.")
+            }) else { return false }
+            replayStepsDirectory = directory
+            stepReplaySource = path
+            replaySteps = session
+            session.advance()
+            return true
+        } catch {
+            pathRecordingIssue = error.localizedDescription
+            return false
+        }
+    }
+
+    @MainActor
+    func advanceReplayStep() { replaySteps?.advance() }
+
+    @MainActor
+    func retryReplayStep() {
+        guard canRetryReplayStep, let stepReplaySource, !pathPlaybackFinishing else { return }
+        retryAfterReplay = stepReplaySource
+        cancelPathPlayback()
     }
 
     private func finishPathPlayback(completed: Bool) {
@@ -2862,6 +2992,7 @@ final class LiveCaptureModel: NSObject, ObservableObject, @unchecked Sendable {
         DispatchQueue.main.async { [weak self] in
             guard let self, self.isPathPlaybackActive,
                   self.pathPlaybackAbortIssue == nil else { return }
+            guard self.activeReplayPolicy != .controlledSteps else { return }
             let error = Int(decision.errorPixels.rounded())
             let threshold = Int(decision.thresholdPixels.rounded())
             let issue: String
@@ -2874,7 +3005,8 @@ final class LiveCaptureModel: NSObject, ObservableObject, @unchecked Sendable {
                 )
                 issue = "Replay stopped: Vision published no camera for \(milliseconds) ms while Hacker camera moved \(error) px in \(decision.sceneName)"
             }
-            if ReplayDiagnosticOptions.continueAfterDivergence {
+            self.inputPathRecorder.recordReplayDivergence(decision)
+            if self.activeReplayPolicy == .fullTrace {
                 self.inputPathLog.error("Diagnostic replay continuing after divergence: error=\(error, privacy: .public) threshold=\(threshold, privacy: .public) scene=\(decision.sceneName, privacy: .public) cause=\(decision.cause.rawValue, privacy: .public)")
                 // Keep accepting frame pairs so the diagnostic trace retains
                 // rendered frame IDs after the one-shot threshold report.
@@ -4607,6 +4739,7 @@ extension LiveCaptureModel: SCStreamOutput, SCStreamDelegate {
                 capturedAt: capturedAt,
                 generation: captureGeneration,
                 hudStencil: hudStencil,
+                controlledFrameKey: playbackDivergenceMonitor.needsCompletedVision ? renderedGameFrame : nil,
                 menuStencil: menuStencil,
                 horizontalInput: horizontalInput,
                 jumpHeld: visualReplayMode
@@ -5919,6 +6052,14 @@ extension LiveCaptureModel: SCStreamOutput, SCStreamDelegate {
             }
             // GroundHypothesisTracker owns feature tracking and loop matching.
             // Do not launch the obsolete full-image landmark worker per frame.
+            if let key = snapshot.controlledFrameKey, snapshot.hasGameplaySignal {
+                // The display can predict ahead of a solve. Score only the pose from
+                // this completed tracking ticket and charge its actual processing time.
+                _ = playbackDivergenceMonitor.appendVision(frameKey: key,
+                    cameraPosition: islandCapture?.worldPose ?? worldCameraPosition,
+                    observedAt: snapshot.capturedAt, isTransitioning: snapshot.room.isTransitioning,
+                    processingMilliseconds: (ProcessInfo.processInfo.systemUptime - startedAt) * 1_000)
+            }
         }
         if let next = completion.next {
             visionQueue.async { [weak self] in self?.processVision(next) }

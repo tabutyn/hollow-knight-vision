@@ -13,7 +13,7 @@ final class GroundDetectionReplayAuditTests: XCTestCase {
             throw XCTSkip("Set the platform patch replay input and output paths")
         }
         let report = try VisualProductionReplay.run(arguments: [
-            "--replay-visual-archive", input, "--visual-replay-output", output])
+            "--replay-visual-archive", input, "--visual-replay-output", output, "--visual-replay-all-frames"])
         XCTAssertEqual(report.frames, report.archiveFrameCount)
         XCTAssertTrue(report.missingFrameIndices.isEmpty)
     }

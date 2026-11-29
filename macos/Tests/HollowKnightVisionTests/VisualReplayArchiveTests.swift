@@ -16,6 +16,7 @@ final class VisualReplayArchiveTests: XCTestCase {
         let partial = try VisualProductionReplay.selectFrames(frames, limit: 3, allowIncomplete: true)
         XCTAssertEqual(partial.selectedCount, 3)
         XCTAssertEqual(partial.missingIndices, [1])
+        XCTAssertEqual(partial.skippedBeforeVision, 0)
         XCTAssertEqual(partial.available.map(\.index), [0, 2])
         XCTAssertEqual(partial.available.map(\.captureTimestamp), [10, 10.1])
         XCTAssertThrowsError(try VisualProductionReplay.selectFrames([frames[1]], limit: nil, allowIncomplete: true))
@@ -39,6 +40,10 @@ final class VisualReplayArchiveTests: XCTestCase {
         let vision = try VisualProductionReplay.selectFrames(frames, limit: nil, allowIncomplete: false,
                                                               schedule: .visionFrames, stageEvents: stages)
         XCTAssertEqual(vision.available.map(\.index), [1, 2])
+        let normal = try VisualProductionReplay.selectFrames(frames, limit: nil, allowIncomplete: false,
+                                                              stageEvents: stages)
+        XCTAssertEqual(normal.available, vision.available)
+        XCTAssertEqual(normal.skippedBeforeVision, 2)
         let all = try VisualProductionReplay.selectFrames(frames, limit: nil, allowIncomplete: false,
                                                            schedule: .allFrames, stageEvents: stages)
         XCTAssertEqual(all.available, frames)
