@@ -338,6 +338,12 @@ internal static class HackerGymObservationTests
                 || measured[1].GetProperty("groundedAtWaypoint").GetBoolean()
                 || measured[2].TryGetProperty("waypointContact", out _))
                 throw new InvalidOperationException("The shared Gym encoder lost or reused a within-step arrival.");
+            var episode = new GymWaypointEpisode(17, Path.Combine(root.FullName, "labels.json"), links, null,
+                null, true, "frontierRelative");
+            episode.Observe(sample, 0, 5, new int[9], saved[1], true);
+            var lostCamera = episode.Observe(settled with { CameraAvailable = false }, 6, 5, expected, saved[1], true);
+            if (lostCamera.Status != "arrived" || lostCamera.Contact != hit || lostCamera.AtEndpoint)
+                throw new InvalidOperationException("Loss of the endpoint camera erased a measured grounded contact.");
             foreach (var invalid in new[] { receipt with { Id = saved[0].Id }, receipt with { Contact = hit with { Tick = 0 } },
                 receipt with { Contact = hit with { Tick = 7 } }, receipt with { Contact = hit with { DistancePx = 3 } },
                 receipt with { Contact = hit with { FeetXpx = 290, DistancePx = 10 } } })

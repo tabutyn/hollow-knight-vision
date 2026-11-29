@@ -32,6 +32,7 @@ internal sealed class GymWaypointEpisode
     private Guid? session, targetId;
     private BotAtlasObjective? priorObjective;
     private int lastTick = -1;
+    private int? requestedRadius;
     private double? lastTime;
     private bool mirrored;
 
@@ -71,6 +72,12 @@ internal sealed class GymWaypointEpisode
             || health is < 0 or > 32 || !fourButtons && !BotTraverseActor.ValidButtons(previous))
             throw new InvalidDataException("Invalid waypoint episode, tick or previous controls.");
         var stepStart = lastTick;
+        // The receiver used the previous decision's radius and projection. The
+        // camera or Knight may be unmeasurable again at the decision boundary.
+        var contact = !switched && point is not null && requestedRadius is { } radius
+            ? sample.WaypointArrival?.Verify(point.Id, stepStart, ticks, radius) : null;
+        var reachedDuringStep = contact is not null && health > 0 && point?.Scene == sample.SceneName;
+        requestedRadius = null;
         if (switched) ResetHistory();
         targetId = point?.Id;
         priorObjective = objective;
@@ -78,10 +85,11 @@ internal sealed class GymWaypointEpisode
         lastTick = ticks;
         var action = switched ? default : new BotPolicyAction(previous[0], previous[1], previous[2], previous[3]);
         var now = ticks / 60d;
-        GymWaypointReading Missing(string status)
+        GymWaypointReading Missing(string status, IReadOnlyList<string>? issues = null)
         {
             ResetHistory();
-            return new(status, [status]);
+            return new(reachedDuringStep ? "arrived" : status, issues ?? [status], reachedDuringStep,
+                Contact: reachedDuringStep ? contact : null);
         }
         if (sample.ProjectionPixelWidth is not (>= 2 and <= 8192) || sample.ProjectionPixelHeight is not (>= 2 and <= 8192))
             return Missing("missing-camera");
@@ -91,11 +99,7 @@ internal sealed class GymWaypointEpisode
         var row = visit.Observe(size, HackerFrameSynchronizer.Key(sample.UnityFrame), sample,
             new BotCaptureTiming(now, now, 1, 1, 0), action.Buttons, ticks, health, objective, automaticObjective: frontiers && point is null);
         if (row is null) return Missing("missing-measurement");
-        if (row.Issues.Count != 0)
-        {
-            ResetHistory();
-            return new("missing-measurement", row.Issues);
-        }
+        if (row.Issues.Count != 0) return Missing("missing-measurement", row.Issues);
         var position = visit.ThinkingPosition;
         var route = visit.ThinkingRoutes.FirstOrDefault(r => r.Road == row.RoadHint);
         var result = new GymWaypointReading("acting", [], visit.ObjectiveReachable, PathProgress: row.PathProgress,
@@ -108,9 +112,8 @@ internal sealed class GymWaypointEpisode
                 return Missing("no-target-floor");
             var distance = pos.Feet.DistanceTo(ground);
             var endpoint = sample.Grounded && health > 0 && distance <= pos.ArrivalRadius;
-            // A handoff reuses the settled frame, including the previous target's receipt.
-            var contact = switched ? null : sample.WaypointArrival?.Verify(point!.Id, stepStart, ticks, pos.ArrivalRadius);
-            var arrived = health > 0 && (endpoint || contact is not null);
+            requestedRadius = pos.ArrivalRadius;
+            var arrived = endpoint || reachedDuringStep;
             result = result with { Status = arrived ? "arrived" : "acting", RadiusPx = pos.ArrivalRadius,
                 DistancePx = distance, Scale = camera.PixelsPerWorldUnitX, AtEndpoint = endpoint, Contact = contact,
                 PathReachable = route is not null || arrived,
