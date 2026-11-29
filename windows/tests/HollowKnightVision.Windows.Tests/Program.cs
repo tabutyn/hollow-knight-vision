@@ -20,6 +20,17 @@ if (args is ["-batchmode", ..] && Environment.GetEnvironmentVariable("HKV_GYM_TE
     GymReceiverFixture.Run(args, gymFixture, gymEpisodeDirectory);
     return;
 }
+if (args is ["--waypoint-only"])
+{
+    HackerGymObservationTests.TestNineHeadWaypointActor();
+    Console.WriteLine("Native waypoint actor checks passed.");
+    return;
+}
+if (args is ["--policy-gpu-audit", var export])
+{
+    PolicyGpuTests.VerifyExport(export);
+    return;
+}
 if (args.Contains("--gpu-only"))
 {
     GroundComputeProcessingTests.TestCudaPatchParityAndReuse();
@@ -451,12 +462,14 @@ var tests = new List<(string Name, Action Run)>
     ("input snapshot wire codec preserves versioned state", InputBridgeParityTests.TestWireCodecRoundTripsVersionedSnapshot),
     ("input checkpoint control messages round trip", InputBridgeParityTests.TestCheckpointControlMessagesRoundTrip),
     ("native bot policy projects the same observation columns as PPO", BotPolicyTests.TestProjectedPolicyUsesOnlySelectedHistoryColumns),
+    ("native bot preserves saturated heads and CPU fallback", PolicyGpuTests.TestFallbackAndSaturation),
     ("native bot verification checks action heads and bound checkpoint hashes", BotPolicyTests.TestNativePolicyChecksActionsAndCheckpointHashes),
     ("native bot maps every action head without conflicting buttons", BotPolicyTests.TestNativeActionsMapEachHeadWithoutConflictingButtons),
     ("wall evidence changes a native jump decision and preserves legacy history projection", BotPolicyTests.TestWallFeatureChangesNativeJumpAndLegacyPreservesHistory),
     ("native policy rejects malformed parameters even with matching file integrity", BotPolicyTests.TestNativePolicyRejectsMalformedModelParameters),
     ("native Atlas direction verification agrees in world coordinates", BotPolicyTests.TestAtlasDirectionParity),
     ("Hacker Gym uses authored geometry and preserves fixed objectives and camera gaps", HackerGymObservationTests.TestFixedRouteAndCameraDropout),
+    ("Hacker Gym scores saved floors and retargets the nine-head Traverse actor", HackerGymObservationTests.TestNineHeadWaypointActor),
     ("Game Play Gym builds a pixel-only Atlas and recovers masked Knight observations", GameplayGymVisualTests.TestVisualFootprintAndMaskedKnightRecovery),
     ("Game Play Gym coverage excludes camera corrections and unmeasured movement", GameplayGymVisualTests.TestAtlasCreditSurvivesGroundCameraRecovery),
     ("Game Play Gym reprojects a confirmed recovery island into committed coverage", GameplayGymVisualTests.TestGymReprojectsTheRecoveryIslandIntoCommittedCoverage),

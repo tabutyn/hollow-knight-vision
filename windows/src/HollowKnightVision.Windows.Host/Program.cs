@@ -353,6 +353,20 @@ internal static class Program
                 return Task.FromResult(1);
             }
         }
+        if (arguments is ["--waypoint-gym", var labelsFile, var linksFile, var pointsFile, var actorFile, var waypointSeed])
+        {
+            try
+            {
+                if (!ulong.TryParse(waypointSeed, out var seed)) throw new InvalidDataException("Invalid waypoint episode seed.");
+                WaypointGymEvaluator.Run(labelsFile, linksFile, pointsFile, actorFile, seed, Console.In, standardOutput ?? Console.Out);
+                return Task.FromResult(0);
+            }
+            catch (Exception error) when (error is IOException or InvalidDataException or ArgumentException or JsonException or UnauthorizedAccessException)
+            {
+                (standardError ?? Console.Error).WriteLine(error.Message);
+                return Task.FromResult(1);
+            }
+        }
         if (arguments is ["--hacker-gym-observations", "verify" or "verify-atlas-direction", var checkpoint, var fixture])
         {
             try
@@ -362,6 +376,8 @@ internal static class Program
                 var count = atlas ? policy.VerifyAtlasDirections(fixture) : policy.Verify(fixture);
                 (standardOutput ?? Console.Out).WriteLine(atlas
                     ? $"Verified {count} Atlas direction observations." : $"Verified {count} bot policy observations.");
+                if (BotNativePolicy.ComputeQualification is { } qualification)
+                    (standardOutput ?? Console.Out).WriteLine($"Policy compute: {qualification}. GPU layer dispatches: {BotNativePolicy.AcceleratedLayerDispatches}.");
                 return Task.FromResult(0);
             }
             catch (Exception error) when (error is InvalidDataException or IOException or UnauthorizedAccessException or JsonException or ArgumentException)
@@ -389,10 +405,17 @@ internal static class Program
             {
                 if (!int.TryParse(gymVersion, out var version))
                     throw new InvalidDataException("Expected the checkpoint observation version and ground labels path.");
+                var actorPath = Environment.GetEnvironmentVariable("HKV_GYM_EVALUATION_ACTOR");
+                var seedText = Environment.GetEnvironmentVariable("HKV_GYM_EVALUATION_SEED");
+                if (!ulong.TryParse(seedText ?? "0", out var actorSeed)) throw new InvalidDataException("Invalid Traverse seed.");
                 HackerGymObservationEncoder.Run(version, gymLabels, Console.In, standardOutput ?? Console.Out,
                     Environment.GetEnvironmentVariable("HKV_ATLAS_PATH_CONNECTIONS"),
                     HackerGymObservationEncoder.FixedObjective(Environment.GetEnvironmentVariable("HKV_GYM_EXIT_X"),
-                        Environment.GetEnvironmentVariable("HKV_GYM_EXIT_Y")));
+                        Environment.GetEnvironmentVariable("HKV_GYM_EXIT_Y")),
+                    Environment.GetEnvironmentVariable("HKV_GYM_TRAVERSE_FRAME") == "1",
+                    Environment.GetEnvironmentVariable("HKV_GYM_INPUT_FRAME") ?? "routeRelative",
+                    actorPath is null ? null : BotTraverseActor.Load(actorPath, actorSeed),
+                    Environment.GetEnvironmentVariable("HKV_GYM_FRONTIERS") == "1");
                 return Task.FromResult(0);
             }
             catch (Exception error) when (error is InvalidDataException or IOException or UnauthorizedAccessException
@@ -554,6 +577,9 @@ internal static class Program
                     classIdentifiers = detector.ClassIdentifiers,
                     trainedClassIdentifiers = detector.TrainedClassIdentifiers.Order(StringComparer.Ordinal),
                     inferenceRan,
+                    backend = detector.InferenceBackend,
+                    acceleratedFrames = detector.AcceleratedFrames,
+                    accelerationFailure = detector.AccelerationFailure,
                     elapsedMilliseconds = inferenceStopwatch.Elapsed.TotalMilliseconds,
                     detections
                 });
@@ -724,6 +750,9 @@ internal static class Program
                     classIdentifiers = detector.ClassIdentifiers,
                     trainedClassIdentifiers = detector.TrainedClassIdentifiers.Order(StringComparer.Ordinal),
                     inferenceRan,
+                    backend = detector.InferenceBackend,
+                    acceleratedFrames = detector.AcceleratedFrames,
+                    accelerationFailure = detector.AccelerationFailure,
                     elapsedMilliseconds = inferenceStopwatch.Elapsed.TotalMilliseconds,
                     detections
                 });

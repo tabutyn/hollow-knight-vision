@@ -1,4 +1,8 @@
 <Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup Condition="$([MSBuild]::IsOSPlatform('Windows'))">
+    <TargetFrameworks>net8.0;net8.0-windows10.0.19041.0</TargetFrameworks>
+    <TargetFramework></TargetFramework>
+  </PropertyGroup>
   <ItemGroup>
     <EmbeddedResource Include="../../../macos/Sources/HollowKnightVision/Resources/thinking-*.schema.json" LogicalName="%(Filename)%(Extension)" />
     <EmbeddedResource Include="../../../macos/Sources/HollowKnightVision/Resources/notebook-english.txt;../../../macos/Sources/HollowKnightVision/Resources/notebook-hallownest.txt" LogicalName="%(Filename)%(Extension)" />
@@ -8,6 +12,7 @@
     <EmbeddedResource Include="../../../macos/Sources/HollowKnightVision/Resources/menu-stencil-positions.json" LogicalName="menu-stencil-positions.json" />
     <PackageReference Include="Microsoft.ML.OnnxRuntime" Version="1.30.0" />
     <PackageReference Include="ILGPU" Version="1.5.3" GeneratePathProperty="true" />
+    <PackageReference Include="ILGPU.Algorithms" Version="1.5.3" />
     <None Include="$(PkgILGPU)/LICENSE.txt" Link="ThirdPartyNotices/ILGPU-LICENSE.txt"
           CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <None Include="$(PkgILGPU)/LICENSE-3RD-PARTY.txt" Link="ThirdPartyNotices/ILGPU-THIRD-PARTY.txt"
