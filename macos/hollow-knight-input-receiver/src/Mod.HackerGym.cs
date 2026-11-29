@@ -16,6 +16,7 @@ namespace HollowKnightVisionInputReceiver
         private string gymDirectory;
         private bool gymAllowsDecisionWait;
         private GymWaypointArrival gymArrival;
+        private readonly GymRequestInbox gymInbox = new GymRequestInbox();
         private string gymEpisode;
         private int gymSeed, gymStep, gymFramesLeft, gymArmedFrame, gymTicks, gymHealth, gymDamage, gymRenderHz;
         private float gymActivity, gymGroundedAt;
@@ -125,8 +126,9 @@ namespace HollowKnightVisionInputReceiver
                 if (gymFramesLeft > 0) return;
                 var path = Path.Combine(gymDirectory, "request.json");
                 if (!File.Exists(path)) return;
-                var request = JObject.Parse(File.ReadAllText(path));
-                File.Delete(path);
+                var payload = gymInbox.Take(path);
+                if (payload == null) return;
+                var request = JObject.Parse(payload);
                 if (request.Value<string>("episode") != gymEpisode || request.Value<int>("step") != gymStep + 1)
                     throw new InvalidDataException("Out-of-sequence gym action.");
                 gymArrival = GymWaypointArrival.Parse(request["waypointArrival"]);

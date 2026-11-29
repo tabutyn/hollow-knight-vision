@@ -7,6 +7,25 @@ namespace HollowKnightVisionInputReceiver
     // Kept dependency-free so it can run before Unity/mod-loader setup.
     internal static class ProtocolTests
     {
+        private static void TestGymRequestSharing()
+        {
+            int reads = 0, deletes = 0;
+            var inbox = new GymRequestInbox(path => {
+                if (++reads == 1) throw new System.IO.IOException("sharing violation", unchecked((int)0x80070020));
+                return "step-" + reads;
+            }, path => {
+                if (++deletes == 1) throw new System.IO.IOException("lock violation", unchecked((int)0x80070021));
+            });
+            Assert("locked read cannot issue controls", inbox.Take("request") == null && deletes == 0);
+            Assert("locked delete cannot issue controls", inbox.Take("request") == null);
+            Assert("retry claims the original bytes exactly once", inbox.Take("request") == "step-2" && reads == 2);
+            Assert("next step reads fresh bytes", inbox.Take("request") == "step-3");
+            var bad = new GymRequestInbox(path => { throw new System.IO.IOException("disk error"); }, path => {});
+            bool propagated = false;
+            try { bad.Take("request"); } catch (System.IO.IOException) { propagated = true; }
+            Assert("unrelated IO errors propagate", propagated);
+        }
+
         private static void TestWaypointContact()
         {
             var target = Newtonsoft.Json.Linq.JObject.Parse("{id:'pin',scene:'Tutorial_01',x:-0.525,y:5,radiusPx:5}");
@@ -59,6 +78,7 @@ namespace HollowKnightVisionInputReceiver
             Assert("disabled ack", InputSnapshot.Ack("test", 11, false, VisionButtons.ActionX).Contains("\"appliedButtons\":0"));
             Assert("opposite directions neutral", InputSnapshot.Normalize(VisionButtons.Left | VisionButtons.Right | VisionButtons.ActionA) == VisionButtons.ActionA);
             TestWaypointContact();
+            TestGymRequestSharing();
             TestHeartbeatCoalescingAndTapDelivery();
             TestWatchdogAndDisconnectPriority();
             TestNewSessionInitialNeutralIsDelivered();
