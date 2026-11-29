@@ -20,10 +20,14 @@ enum RenderedFrameMarker {
         let stride = CVPixelBufferGetBytesPerRow(buffer)
         // Core Image extents have a bottom-left origin. BGRA scanlines start at the top.
         let origin = (h - Int(window.maxY)) * stride + Int(window.minX) * 4
-        return decodeWord(scaleX: window.width / 640, scaleY: window.height / 360) { x, y in
-            let p = origin + y * stride + x * 4
-            return UInt8((19 * Int(bytes[p]) + 183 * Int(bytes[p + 1]) + 54 * Int(bytes[p + 2])) >> 8)
+        func luma(x: Int, y: Int) -> UInt8 {
+            let pixel = origin + y * stride + x * 4
+            let blue = Int(bytes[pixel]) * 19
+            let green = Int(bytes[pixel + 1]) * 183
+            let red = Int(bytes[pixel + 2]) * 54
+            return UInt8((blue + green + red) >> 8)
         }
+        return decodeWord(scaleX: window.width / 640, scaleY: window.height / 360, luma: luma)
     }
 
     static func decode(_ analysis: GroundEdgeAnalysis) -> Int? {
