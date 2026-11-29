@@ -52,25 +52,6 @@ def verify(host, root):
     gameplay = fingerprint()["visualDetectorAndHUD"]
     hacker = fingerprint("hacker")
 
-    # A relocated library contains the same model and stencils. Include a stencil
-    # input so a mix of canonical and aliased paths cannot reorder the digest.
-    language = support / "initialization-language-v1.txt"
-    language.write_text("en", encoding="utf-8")
-    linked = root / "Relocated Library"
-    if os.name == "nt":
-        import _winapi
-        _winapi.CreateJunction(str(support), str(linked))
-    else:
-        linked.symlink_to(support, target_is_directory=True)
-    try:
-        assert fingerprint(library=linked) == fingerprint()
-    finally:
-        if os.name == "nt":
-            linked.rmdir()
-        else:
-            linked.unlink()
-        language.unlink()
-
     restore["trainedClassIdentifiers"] = list(reversed(classes))
     record["developmentRunIdentifier"] = str(uuid4())
     write_json(registry, state)
@@ -138,6 +119,48 @@ def verify(host, root):
     assert fingerprint(override=legacy)["visualDetectorAndHUD"] == legacy_fingerprint
     write_json(annotations, [dict(annotations=positives[:1] + [positives[1] | dict(isNegative=True)])])
     assert fingerprint(override=legacy)["visualDetectorAndHUD"] != legacy_fingerprint
+
+    # Include a stencil input to catch a mixture of canonical and aliased paths
+    # changing the order of files fed to the digest.
+    (support / "initialization-language-v1.txt").write_text("en", encoding="utf-8")
+    write_json(detector / "training.json", manifest | dict(id=run))
+    linked = root / "Alias Library"
+    if os.name == "nt":
+        import _winapi
+        _winapi.CreateJunction(str(support), str(linked))
+    else:
+        linked.symlink_to(support, target_is_directory=True)
+    try:
+        assert fingerprint(library=linked) == fingerprint()
+        linked_legacy = linked / legacy.relative_to(support)
+        assert fingerprint(library=linked, override=linked_legacy) == fingerprint(override=legacy)
+        linked_restore = linked / detector.relative_to(support)
+        assert fingerprint(library=linked, override=linked_restore) == fingerprint()
+        write_json(detector / "training.json", manifest | dict(id=str(uuid4())))
+        assert fingerprint(library=linked, override=linked_restore) != fingerprint()
+
+        # The ONNX fixture produces a confident Knight in its second output slot.
+        fixture = Path(__file__).parent / "HollowKnightVision.Windows.Tests/Fixtures/actor-calibration-detector.onnx"
+        (detector / manifest["modelFilename"]).write_bytes(fixture.read_bytes())
+        probe_manifest = manifest | dict(id=run, classIdentifiers=["enemies.crawlid", "game.playable-knight",
+                                                                   "world.geo-deposit", "enemies.shade"])
+        def probe():
+            reply = subprocess.run([host, "--model-probe", linked_restore], capture_output=True, text=True, timeout=30)
+            assert reply.returncode == 0, reply.stderr
+            return json.loads(reply.stdout)
+
+        write_json(detector / "training.json", probe_manifest)
+        loaded = probe()
+        assert loaded["inferenceRan"] and set(loaded["trainedClassIdentifiers"]) == set(classes)
+        assert any(box["ClassIdentifier"] == "game.playable-knight" for box in loaded["detections"])
+        write_json(detector / "training.json", probe_manifest | dict(trainedClassIdentifiers=[]))
+        disabled = probe()
+        assert not disabled["inferenceRan"] and disabled["trainedClassIdentifiers"] == [] and disabled["detections"] == []
+    finally:
+        if os.name == "nt":
+            linked.rmdir()
+        else:
+            linked.unlink()
 
 
 if __name__ == "__main__":

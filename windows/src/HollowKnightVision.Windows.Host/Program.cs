@@ -551,6 +551,8 @@ internal static class Program
                     mode = "model-probe",
                     model = detector.ModelPath,
                     classIdentifiers = detector.ClassIdentifiers,
+                    trainedClassIdentifiers = detector.TrainedClassIdentifiers.Order(StringComparer.Ordinal),
+                    inferenceRan = detector.TrainedClassIdentifiers.Count > 0,
                     elapsedMilliseconds = inferenceStopwatch.Elapsed.TotalMilliseconds,
                     detections
                 });
@@ -718,6 +720,8 @@ internal static class Program
                     mode = "infer-once",
                     model = detector.ModelPath,
                     classIdentifiers = detector.ClassIdentifiers,
+                    trainedClassIdentifiers = detector.TrainedClassIdentifiers.Order(StringComparer.Ordinal),
+                    inferenceRan = detector.TrainedClassIdentifiers.Count > 0,
                     elapsedMilliseconds = inferenceStopwatch.Elapsed.TotalMilliseconds,
                     detections
                 });
