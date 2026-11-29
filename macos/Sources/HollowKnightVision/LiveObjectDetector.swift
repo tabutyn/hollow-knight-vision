@@ -245,13 +245,14 @@ final class LiveObjectDetector {
     }
 
     func load(_ artifacts: [LabelingActiveModelArtifact], compiledDirectory: URL? = nil,
-              confirmationURL: URL? = nil, knightURL: URL? = nil, depositURL: URL? = nil) throws {
+              confirmationURL: URL? = nil, knightURL: URL? = nil, depositURL: URL? = nil,
+              computeUnits: MLComputeUnits = .all) throws {
         var loaded = [LoadedModel]()
         for artifact in artifacts {
             guard !artifact.trainedClassIdentifiers.isEmpty else { continue }
             let compiledURL = try compiledModel(artifact.modelURL, in: compiledDirectory)
             let configuration = MLModelConfiguration()
-            configuration.computeUnits = .all
+            configuration.computeUnits = computeUnits
             let coreModel = try MLModel(contentsOf: compiledURL, configuration: configuration)
             let creatorDefined = coreModel.modelDescription.metadata[
                 .creatorDefinedKey
