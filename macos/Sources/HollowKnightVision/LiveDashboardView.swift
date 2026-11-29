@@ -800,6 +800,8 @@ struct DashboardView: View {
                 model.thinkingScreenshot().map { ($0, textReadingContext) }
             }
         }
+        .modifier(GameTextReviewTask(reader: gameTextReader, session: thinkingSession, inspector: thinkingInspector,
+                                     capturingText: readGameText && model.isCapturing, profile: model.notebookProfile))
         .onAppear { model.botPlayer.didInspect = { sight, start in gameTextReader.beginInspection(sight, at: start) } }
         .onReceive(gameTextReader.$skillReading) { model.skillReading = $0 }
         .sheet(isPresented: $showingTextReader) {
