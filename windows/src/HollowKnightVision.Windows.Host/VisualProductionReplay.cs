@@ -135,6 +135,7 @@ internal static class VisualProductionReplay
         var held = InputButtons.None;
         var jumpContact = new JumpContactGate();
         (VisualReplayGroundInput Input, int Width, int Height)? previousMask = null;
+        (WindowsLiveWorldFrame Frame, WindowsLiveWorldPipelineResult Result)? publishedWorld = null;
         var began = Stopwatch.GetTimestamp();
         using var visualDigest = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         using var coarseDigest = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
@@ -153,6 +154,7 @@ internal static class VisualProductionReplay
                     tracking.Reset();
                     coarseMotion.Reset();
                     previousMask = null;
+                    publishedWorld = null;
                     jumpContact.Reset();
                 }
                 generation = captureGeneration;
@@ -214,7 +216,7 @@ internal static class VisualProductionReplay
                     var alignment = GameplayTrackingPipeline.CreateGroundAlignmentExclusions(frame, localCamera,
                         frame.Width, prepared.Terrain?.Floors ?? [], masks.GroundExclusions, signal,
                         observation, tracked.MotionBridgeActive, tracked.Reference);
-                    placement = world.Process(new WindowsLiveWorldFrame(frame, FrameRegionRenderer.MapFrame(frame, masks.AtlasRegions),
+                    var worldFrame = new WindowsLiveWorldFrame(frame, FrameRegionRenderer.MapFrame(frame, masks.AtlasRegions),
                         timeBase.WorldSeconds + evidence.CaptureTimestamp - timeBase.Start, evidence.CaptureTimestamp,
                         localCamera, frame.Width, composition, alignment, evidence.CaptureGeneration, tracked.RoomId,
                         atlas.PixelsPerWorldUnit, atlas.TileSize, observation.GroundVerified)
@@ -225,9 +227,11 @@ internal static class VisualProductionReplay
                         RoomIdentityIsVisual = true,
                         DoorwayCut = tracked.RecentDoorwayCut,
                         WorldEvidence = tracked.WorldEvidence
-                    }, atlas);
+                    };
+                    placement = world.Process(worldFrame, atlas);
                     if (placement.State == WindowsLiveWorldPipelineState.Failed)
                         throw new IOException(placement.Diagnostic);
+                    if (!placement.Discarded) publishedWorld = (worldFrame, placement);
                     if (placement.AllowsAtlasWrite)
                     {
                         committed++;
@@ -235,10 +239,25 @@ internal static class VisualProductionReplay
                     }
                 }
 
-                var basis = placement?.WorldBasisOffset ?? default;
+                // Match desktop publication. A rejected write can carry the
+                // previous room's basis, and a pending room may have a provisional
+                // basis for storage that does not own this frame's camera.
+                var scope = new WindowsLiveWorldFrameScope(evidence.CaptureGeneration, tracked.RoomId,
+                    evidence.CaptureTimestamp, tracked.WalkedCoordinateEpoch, tracked.MeasuredLineage,
+                    tracked.WalkedGroundLineage, tracked.RequiresWorldRecovery)
+                {
+                    FallDisplayReference = tracked.FallDisplayReference
+                };
+                LiveIslandPlacementProjection? publishedPlacement = null;
+                var revision = 0UL;
+                if (publishedWorld is { } completed && completed.Frame.RoomName == scope.Room)
+                {
+                    publishedPlacement = completed.Result.ProjectFrame(completed.Frame, scope);
+                    revision = (ulong)Math.Max(0, completed.Result.Revision);
+                }
+                var basis = publishedPlacement?.WorldFromLocal ?? default;
                 var publishedCamera = new AtlasPoint(localCamera.X + basis.X, localCamera.Y + basis.Y);
                 var roomId = WindowsLiveWorldPipeline.RoomIdentifier(tracked.RoomId);
-                var revision = (ulong)Math.Max(0, placement?.Revision ?? 0);
                 var floorless = observation.FloorlessEvidence;
                 // Match live capture's publication order so the tracking result
                 // can mark the corresponding low-resolution frame as reliable.
@@ -276,6 +295,7 @@ internal static class VisualProductionReplay
                     floorless,
                     tracked.RoomAllowsAtlasWrite, tracked.SceneCut,
                     worldCamera = placement?.CameraPose, worldState = placement?.State.ToString(),
+                    publishedCamera, projectedWorldBasis = publishedPlacement?.WorldFromLocal,
                     worldDiagnostic = placement?.Diagnostic,
                     placementPending = placement?.PlacementPending,
                     groundSupport = observation.GroundSupport, groundError = observation.GroundError,

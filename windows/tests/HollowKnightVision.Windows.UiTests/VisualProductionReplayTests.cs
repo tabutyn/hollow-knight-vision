@@ -106,6 +106,12 @@ internal static class VisualProductionReplayTests
                 return row.RootElement.Clone();
             }).ToDictionary(row => row.GetProperty("index").GetInt32());
             Check(byIndex.Count == 74 && !byIndex.ContainsKey(1));
+            Check(byIndex[70].GetProperty("projectedWorldBasis").ValueKind == JsonValueKind.Null,
+                "The first frame of a new capture must not inherit the previous world's projection.");
+            Check(byIndex.Values.Zip(trace.TrackingSamples).All(pair =>
+                pair.First.GetProperty("publishedCamera").GetProperty("x").GetDouble() == pair.Second.PublishedCameraX
+                && pair.First.GetProperty("publishedCamera").GetProperty("y").GetDouble() == pair.Second.PublishedCameraY),
+                "The frame diagnostics and the scored trace must expose the same projected camera.");
             Check(byIndex[4].GetProperty("maskAgeSeconds").GetDouble() is > .07 and < .09
                 && byIndex[4].GetProperty("admitsTracking").GetBoolean(),
                 "A short gap must reuse the last mask and keep admitting tracked imagery.");
