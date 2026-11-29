@@ -56,6 +56,11 @@ HollowKnightVision --calibrate-menu-stencils \
   --menu-stencil-calibration-output=/path/to/menu-stencil-positions.json
 ```
 
+The generator reads English live captures from the selected library’s
+`menu-stencil-live-v1/captures` directory beside `labeling-v1`. A missing or
+unreadable capture image falls back to the selected library’s annotated example.
+Both path options accept `--option=value` and `--option value`.
+
 Runtime has two stages:
 
 1. **Search:** compare one sparse, scene-specific probe from every menu set.

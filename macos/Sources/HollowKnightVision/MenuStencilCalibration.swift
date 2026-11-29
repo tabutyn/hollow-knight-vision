@@ -331,6 +331,38 @@ struct MenuStencilCalibrationReport {
     let fullScreenCandidateCount: Int
 }
 
+struct MenuStencilCalibrationArguments {
+    enum UsageError: Error, LocalizedError {
+        case invalidArguments
+        var errorDescription: String? {
+            "Expected --calibrate-menu-stencils [--menu-stencil-examples=PATH] [--menu-stencil-calibration-output=PATH]."
+        }
+    }
+
+    let examples: URL
+    let output: URL
+
+    init(_ arguments: [String]) throws {
+        let examplesFlag = "--menu-stencil-examples"
+        let outputFlag = "--menu-stencil-calibration-output"
+        var paths = [String: URL]()
+        var iterator = arguments.makeIterator()
+        while let argument = iterator.next() {
+            if argument == "--calibrate-menu-stencils" { continue }
+            let parts = argument.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
+            let key = String(parts[0])
+            guard key == examplesFlag || key == outputFlag, paths[key] == nil,
+                  let value = parts.count == 2 ? String(parts[1]) : iterator.next(),
+                  !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  !value.hasPrefix("--") else { throw UsageError.invalidArguments }
+            paths[key] = URL(fileURLWithPath: value, isDirectory: key == examplesFlag)
+        }
+        examples = paths[examplesFlag] ?? LabelingExampleStore.defaultRootURL()
+        output = paths[outputFlag] ?? examples.deletingLastPathComponent()
+            .appendingPathComponent("menu-stencil-positions.json")
+    }
+}
+
 enum MenuStencilCalibrationGenerator {
     private struct SearchResult {
         let rect: CGRect
@@ -348,7 +380,9 @@ enum MenuStencilCalibrationGenerator {
         -> MenuStencilCalibrationReport {
         let store = LabelingExampleStore(rootURL: examplesRootURL)
         let examples = try store.loadExamples()
-        let liveCaptures = try MenuStencilLiveCaptureStore().load()
+        let liveCaptures = try MenuStencilLiveCaptureStore(
+            rootURL: MenuStencilLiveCaptureStore.rootURL(forExamples: store.rootURL)
+        ).load()
         let catalog = try MenuStencilCatalog(
             examplesRootURL: examplesRootURL,
             calibration: nil
@@ -426,7 +460,7 @@ enum MenuStencilCalibrationGenerator {
                     band: 0..<scene.referenceHeight
                 ) else { continue }
                 var matches = [MenuStencilCalibration.Match]()
-                let selectorCenterErrorLimit = live == nil ? 16.0 : 24.0
+                let selectorCenterErrorLimit = sourceExampleIdentifier == nil ? 24.0 : 16.0
                 for anchor in scene.anchors {
                     guard let found = fullScreenSearch(
                         variants: anchor.variants,

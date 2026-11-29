@@ -563,21 +563,10 @@ struct HollowKnightVisionApp: App {
         }
         if CommandLine.arguments.contains("--calibrate-menu-stencils") {
             do {
-                let arguments = Array(CommandLine.arguments.dropFirst())
-                let examples = Self.argument(
-                    prefix: "--menu-stencil-examples=",
-                    in: arguments
-                ).map { URL(fileURLWithPath: $0, isDirectory: true) }
-                    ?? LabelingExampleStore.defaultRootURL()
-                let output = Self.argument(
-                    prefix: "--menu-stencil-calibration-output=",
-                    in: arguments
-                ).map { URL(fileURLWithPath: $0) }
-                    ?? examples.deletingLastPathComponent()
-                        .appendingPathComponent("menu-stencil-positions.json")
+                let paths = try MenuStencilCalibrationArguments(Array(CommandLine.arguments.dropFirst()))
                 let report = try MenuStencilCalibrationGenerator.run(
-                    examplesRootURL: examples,
-                    outputURL: output
+                    examplesRootURL: paths.examples,
+                    outputURL: paths.output
                 )
                 print(
                     "Menu stencil calibration scenes=\(report.sceneCount) "
@@ -589,6 +578,9 @@ struct HollowKnightVisionApp: App {
                         + "output=\(report.outputURL.path)"
                 )
                 exit(0)
+            } catch let error as MenuStencilCalibrationArguments.UsageError {
+                fputs("\(error.localizedDescription)\n", stderr)
+                exit(64)
             } catch {
                 fputs("Menu stencil calibration failed: \(error)\n", stderr)
                 exit(1)
