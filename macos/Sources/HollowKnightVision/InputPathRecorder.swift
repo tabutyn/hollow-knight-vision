@@ -163,6 +163,7 @@ enum ReplayDiagnosticOptions {
 enum PathReplayPolicy: String, CaseIterable {
     case fullTrace = "record-only-diagnostic"
     case stopOnDivergence = "stop"
+    case controlledSteps = "controlled-steps"
 
     static let automationDefault: Self = ReplayDiagnosticOptions.continueAfterDivergence ? .fullTrace : .stopOnDivergence
 }

@@ -1924,6 +1924,24 @@ struct DashboardView: View {
                         Text("Record full replay").tag(PathReplayPolicy.fullTrace)
                         Text("Stop when tracking diverges").tag(PathReplayPolicy.stopOnDivergence)
                     }.disabled(model.isPathPlaybackActive)
+                    Button("Restart steps from the beginning…") {
+                        model.chooseAndReplayPath(stepping: true, restartSteps: true)
+                    }.disabled(model.isPathPlaybackActive || !model.canStartPathRecording || model.isPathRecording
+                               || !model.receiverCapabilities.contains(ReceiverControlProtocol.controlledReplayCapability))
+                    if let directory = model.replayStepsDirectory {
+                        Button("Show step reports in Finder") { NSWorkspace.shared.open(directory) }
+                    }
+                }
+                Button(model.canRetryReplayStep ? "Retry step" : "Step 1s") {
+                    if model.canRetryReplayStep { model.retryReplayStep() }
+                    else if model.isPathPlaybackActive { model.advanceReplayStep() }
+                    else { model.chooseAndReplayPath(stepping: true) }
+                }
+                .disabled(model.isPathPlaybackActive ? !(model.canAdvanceReplayStep || model.canRetryReplayStep)
+                    : !model.canStartPathRecording || model.isPathRecording
+                      || !model.receiverCapabilities.contains(ReceiverControlProtocol.controlledReplayCapability))
+                if let status = model.replayStepStatus {
+                    Text(status).font(.caption).lineLimit(1).help(status)
                 }
             }
             if BotControlPresentationPolicy.shows(in: workspace) {

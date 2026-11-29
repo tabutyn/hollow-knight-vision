@@ -6,6 +6,8 @@ struct ConnectedGroundTruthCameraSample: Equatable, Sendable {
     let sceneName: String
     let cameraPosition: CGPoint
     let observedAt: TimeInterval
+    let unityFrame: Int64
+    let controlledFrameID: UUID?
 }
 
 /// Converts scene-local mod camera coordinates into the same connected pixel
@@ -78,7 +80,9 @@ struct ConnectedGroundTruthCameraTracker {
             frameKey: HackerFrameSynchronizer.key(for: sample.unityFrame),
             sceneName: sample.sceneName,
             cameraPosition: connected,
-            observedAt: observedAt
+            observedAt: observedAt,
+            unityFrame: sample.unityFrame,
+            controlledFrameID: sample.controlledFrameID
         )
     }
 
@@ -157,6 +161,7 @@ final class PlaybackDivergenceMonitor: @unchecked Sendable {
         let cameraPosition: CGPoint
         let observedAt: TimeInterval
         let isTransitioning: Bool
+        let processingMilliseconds: Double
     }
 
     static let thresholdPixels: CGFloat = 160
@@ -180,6 +185,20 @@ final class PlaybackDivergenceMonitor: @unchecked Sendable {
     private var evaluating = false
     private var startedAt: TimeInterval = 0
     private var baselineOffset: CGPoint?
+    private var stepScore: ReplayStepScore?
+    private var controlled = false
+
+    var needsCompletedVision: Bool { lock.withLock { accepting && controlled } }
+
+    var hasAlignedFrame: Bool { lock.withLock { baselineOffset != nil } }
+
+    func score(for ack: ControlledFrameAck) -> ReplayStepScore? {
+        lock.withLock {
+            guard let stepScore, stepScore.commandID == ack.commandID,
+                  stepScore.unityFrame >= ack.unityFrame else { return nil }
+            return stepScore
+        }
+    }
     private var lastSceneName: String?
     private var sceneGraceUntil: TimeInterval = 0
     private var consecutiveDivergentSamples = 0
@@ -193,8 +212,9 @@ final class PlaybackDivergenceMonitor: @unchecked Sendable {
         lock.withLock { accepting }
     }
 
-    func prepare() {
+    func prepare(controlledSteps: Bool = false) {
         lock.withLock {
+            controlled = controlledSteps
             connector.reset()
             clearPairs()
             accepting = true
@@ -212,6 +232,7 @@ final class PlaybackDivergenceMonitor: @unchecked Sendable {
     func beginEvaluation(at timestamp: TimeInterval) {
         lock.withLock {
             guard accepting else { return }
+            stepScore = nil
             // Preparation can begin while the game is still at the previous
             // trial's endpoint. Discard those scene anchors after the exact
             // checkpoint has been verified so the one-way run always starts
@@ -231,6 +252,7 @@ final class PlaybackDivergenceMonitor: @unchecked Sendable {
 
     func stop() {
         lock.withLock {
+            stepScore = nil
             connector.reset()
             clearPairs()
             accepting = false
@@ -269,14 +291,16 @@ final class PlaybackDivergenceMonitor: @unchecked Sendable {
         frameKey: Int,
         cameraPosition: CGPoint,
         observedAt: TimeInterval,
-        isTransitioning: Bool
+        isTransitioning: Bool,
+        processingMilliseconds: Double? = nil
     ) -> PlaybackDivergenceDecision? {
         lock.withLock {
-            guard accepting else { return nil }
+            guard accepting, controlled == (processingMilliseconds != nil) else { return nil }
             let captured = VisionSample(
                 cameraPosition: cameraPosition,
                 observedAt: observedAt,
-                isTransitioning: isTransitioning
+                isTransitioning: isTransitioning,
+                processingMilliseconds: processingMilliseconds ?? 0
             )
             insert(captured, key: frameKey, values: &vision, order: &visionOrder)
             guard let connected = truth.removeValue(forKey: frameKey) else { return nil }
@@ -291,7 +315,15 @@ final class PlaybackDivergenceMonitor: @unchecked Sendable {
         _ groundTruth: ConnectedGroundTruthCameraSample,
         _ visual: VisionSample
     ) -> PlaybackDivergenceDecision? {
-        guard evaluating, !triggered else { return nil }
+        guard evaluating else { return nil }
+        if let id = groundTruth.controlledFrameID, let baselineOffset,
+           stepScore?.commandID != id {
+            let dx = visual.cameraPosition.x - baselineOffset.x - groundTruth.cameraPosition.x
+            let dy = visual.cameraPosition.y - baselineOffset.y - groundTruth.cameraPosition.y
+            stepScore = ReplayStepScore(commandID: id, unityFrame: groundTruth.unityFrame,
+                                        cameraErrorPixels: hypot(dx, dy), processingMilliseconds: visual.processingMilliseconds)
+        }
+        guard !triggered else { return nil }
         watchdogTruthPosition = groundTruth.cameraPosition
         watchdogObservedAt = max(groundTruth.observedAt, visual.observedAt)
         watchdogSceneName = groundTruth.sceneName
