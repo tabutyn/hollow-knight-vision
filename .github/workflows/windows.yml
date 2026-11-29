@@ -24,6 +24,8 @@ jobs:
           python-version: '3.11'
       - name: Verify Windows game runtime installer
         run: .\tests\runtime-installer.ps1
+      - name: Verify Windows bot trainer runtime selection
+        run: python tests/test_bot_trainer_setup.py
       - name: Build and measure Windows test coverage
         env:
           HKV_TEST_NATIVE_KEYBOARD: '1'

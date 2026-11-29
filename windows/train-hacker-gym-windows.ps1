@@ -4,7 +4,8 @@ $ErrorActionPreference = 'Stop'
 if (-not $Game) { throw 'Pass -Game with the modded Hollow Knight executable path.' }
 $Game = (Resolve-Path -LiteralPath $Game).Path
 if (-not $Python) {
-  $Python = Join-Path $env:LOCALAPPDATA 'HollowKnightVision\bot-v1\runtime\.bot-venv\Scripts\python.exe'
+  . (Join-Path $PSScriptRoot 'training-environment-windows.ps1')
+  $Python = Get-HkvBotPython
 }
 if (-not (Test-Path -LiteralPath $Python -PathType Leaf)) {
   throw 'Run setup-bot-trainer-windows.ps1 to set up the Windows bot training environment.'
