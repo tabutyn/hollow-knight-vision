@@ -253,7 +253,9 @@ struct MenuStencilCatalog {
         let liveCaptures = calibration == nil
             ? []
             : (liveCapturesOverride
-                ?? ((try? MenuStencilLiveCaptureStore().load()) ?? []))
+                ?? ((try? MenuStencilLiveCaptureStore(
+                    rootURL: MenuStencilLiveCaptureStore.rootURL(forExamples: store.rootURL)
+                ).load()) ?? []))
         let referenceCalibration = calibration == nil ? nil : MenuStencilCalibration.loadBundled()
         var scenes = [Scene]()
         for context in LabelingContext.contractSetCases where
