@@ -59,7 +59,7 @@ public sealed class BotNativePolicy
 
     private BotNativePolicy(Document document) => this.document = document;
 
-    public static BotNativePolicy Load(string directory)
+    internal static byte[] ReadVerifiedExport(string directory, out string checkpointHash)
     {
         var manifest = Decode<RuntimeManifest>(ReadBounded(Path.Combine(directory, "runtime-manifest.json"), 64 * 1024));
         if (manifest.SchemaVersion != 1 || manifest.PolicyFile != RuntimeFilename)
@@ -67,8 +67,15 @@ public sealed class BotNativePolicy
         var policyData = ReadBounded(Path.Combine(directory, RuntimeFilename), PolicySizeLimit);
         RequireHash(SHA256.HashData(policyData), manifest.PolicySha256, "Bot policy verification failed.");
         RequireHash(HashFile(Path.Combine(directory, "model.zip")), manifest.SourceSha256, "Bot checkpoint verification failed.");
+        checkpointHash = manifest.SourceSha256;
+        return policyData;
+    }
+
+    public static BotNativePolicy Load(string directory)
+    {
+        var policyData = ReadVerifiedExport(directory, out var checkpointHash);
         var document = Decode<Document>(policyData);
-        if (document.SourceSha256 != manifest.SourceSha256
+        if (document.SourceSha256 != checkpointHash
             || BotPolicyContract.Names(document.ObservationSchemaVersion) is not { } names
             || document.FeatureNames is null || !document.FeatureNames.SequenceEqual(names)
             || document.ActionSizes is null || !document.ActionSizes.SequenceEqual(BotRecordingContract.ActionSizes)

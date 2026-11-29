@@ -280,11 +280,86 @@ internal static class HackerGymObservationTests
             throw new InvalidOperationException($"Incorrect Hacker Gym feature {name}.");
     }
 
-    private static ReceiverGroundTruthSample Frame(int index, double heroX)
+    internal static void TestNineHeadWaypointActor()
+    {
+        var root = Directory.CreateTempSubdirectory("hkv-waypoint-gym-");
+        try
+        {
+            Export(root.FullName);
+            var links = Path.Combine(root.FullName, "links.json");
+            File.WriteAllText(links, """{"rooms":{},"scenes":{}}""");
+            var points = Path.Combine(root.FullName, "points.json");
+            File.WriteAllText(points, JsonSerializer.Serialize(new[] { (0d,0d), (15d,0d), (15d,100d) }
+                .Select((p, i) => new { number = i+1, id = Guid.NewGuid(), scene = "Tutorial_01", world = new[] { p.Item1,p.Item2 } })));
+            var names = BotPolicyContract.Names(BotPolicyContract.CameraVelocityVersion)!;
+            int[] sizes = [3,3,2,2,2,2,2,2,2];
+            int[] expected = [2,1,1,0,1,0,1,0,1];
+            var biases = sizes.SelectMany((n,i) => Enumerable.Range(0,n).Select(j => j == expected[i] ? 2f : -2f)).ToArray();
+            var width = names.Count * BotRecordingContract.HistoryLength;
+            File.WriteAllBytes(Path.Combine(root.FullName, "model.zip"), [1, 2, 3]);
+            static string Digest(byte[] bytes) => Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes)).ToLowerInvariant();
+            var sourceHash = Digest([1, 2, 3]);
+            var actor = Path.Combine(root.FullName, "runtime-policy.json");
+            File.WriteAllText(actor, JsonSerializer.Serialize(new { schemaVersion = 1, observationSchemaVersion = 17,
+                featureNames = names, historyLength = 4, actionSizes = sizes, sourceCheckpointSHA256 = sourceHash,
+                traverseInputFrame = "frontierRelative", layers = new[] { new { inputSize = width, outputSize = 20,
+                    weights = new float[width * 20], biases, activation = "linear" } } }));
+            File.WriteAllText(Path.Combine(root.FullName, "runtime-manifest.json"), JsonSerializer.Serialize(new
+            {
+                schemaVersion = 1, policyFile = "runtime-policy.json",
+                policySHA256 = Digest(File.ReadAllBytes(actor)), sourceCheckpointSHA256 = sourceHash
+            }));
+            var sample = Frame(0,0,640,360);
+            var requests = Enumerable.Range(1,3).Select(target => JsonSerializer.Serialize(new { sample,
+                previous = new int[9], ticks = 0, health = 5, target }, Json));
+            using var response = new StringWriter();
+            WaypointGymEvaluator.Run(Path.Combine(root.FullName, "labels.json"), links, points, actor, 720000,
+                new StringReader(string.Join('\n', requests)), response);
+            var rows = response.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(s => JsonSerializer.Deserialize<JsonElement>(s)).ToArray();
+            if (rows.Length != 3 || rows[0].GetProperty("status").GetString() != "arrived"
+                || rows[1].GetProperty("status").GetString() != "acting" || !rows[1].GetProperty("buttons").Deserialize<int[]>()!.SequenceEqual(expected)
+                || rows[2].GetProperty("status").GetString() != "no-target-floor")
+                throw new InvalidOperationException($"Waypoint arrival, retarget or nine-head output differs: {response}");
+            var saved = JsonSerializer.Deserialize<GymSavedWaypoint[]>(File.ReadAllText(points), Json)!;
+            var hit = new GymWaypointContact(4, 298, 0, 300, 0, 2);
+            var receipt = new GymWaypointReceipt(saved[1].Id, hit);
+            var settled = Frame(1, 0, 640, 360) with { Grounded = false, WaypointArrival = receipt };
+            string Request(ReceiverGroundTruthSample s, int tick, int goal) =>
+                JsonSerializer.Serialize(new { sample = s, ticks = tick, previous = new int[9], health = 5, waypoint = saved[goal] }, Json);
+            using var normal = new StringWriter();
+            HackerGymObservationEncoder.Run(17, Path.Combine(root.FullName, "labels.json"),
+                new StringReader(string.Join('\n', Request(sample, 0, 1), Request(settled, 6, 1), Request(settled, 6, 0))),
+                normal, links, directional: true, actor: BotTraverseActor.Load(root.FullName, 720000));
+            var measured = normal.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries)
+                .Select(line => JsonSerializer.Deserialize<JsonElement>(line)).ToArray();
+            if (measured[0].GetProperty("input").GetBytesFromBase64().Length != width * sizeof(float)
+                || !measured[0].GetProperty("physicalAction").Deserialize<int[]>()!.SequenceEqual(expected)
+                || measured[1].GetProperty("waypointContact").GetProperty("tick").GetInt32() != 4
+                || measured[1].GetProperty("groundedAtWaypoint").GetBoolean()
+                || measured[2].TryGetProperty("waypointContact", out _))
+                throw new InvalidOperationException("The shared Gym encoder lost or reused a within-step arrival.");
+            var episode = new GymWaypointEpisode(17, Path.Combine(root.FullName, "labels.json"), links, null,
+                null, true, "frontierRelative");
+            episode.Observe(sample, 0, 5, new int[9], saved[1], true);
+            var lostCamera = episode.Observe(settled with { CameraAvailable = false }, 6, 5, expected, saved[1], true);
+            if (lostCamera.Status != "arrived" || lostCamera.Contact != hit || lostCamera.AtEndpoint)
+                throw new InvalidOperationException("Loss of the endpoint camera erased a measured grounded contact.");
+            foreach (var invalid in new[] { receipt with { Id = saved[0].Id }, receipt with { Contact = hit with { Tick = 0 } },
+                receipt with { Contact = hit with { Tick = 7 } }, receipt with { Contact = hit with { DistancePx = 3 } },
+                receipt with { Contact = hit with { FeetXpx = 290, DistancePx = 10 } } })
+            {
+                try { invalid.Verify(saved[1].Id, 0, 6, 5); }
+                catch (InvalidDataException) { continue; }
+                throw new InvalidOperationException("Invalid waypoint receipt was accepted.");
+            }
+        }
+        finally { root.Delete(recursive: true); }
+    }
+
+    private static ReceiverGroundTruthSample Frame(int index, double heroX, int width = 192, int height = 128)
     {
         var scale = 20 + index * .000013;
         const double heroY = 1.28;
-        const int width = 192, height = 128;
         const double cameraY = 2;
         var cameraX = index * .15;
         ReceiverActorState Actor(int id, string name, double x, double y, double w, double h) =>
