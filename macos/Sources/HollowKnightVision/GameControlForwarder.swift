@@ -43,15 +43,20 @@ struct GamePathPlaybackCommand: Equatable {
 
     let fileName: String
     let iteration: Int
+    let controlledSteps: Bool
 
     init(fileName: String, iteration: Int) {
         self.fileName = fileName
         self.iteration = iteration
+        controlledSteps = false
     }
 
     init?(serialized: String) {
-        guard serialized.hasPrefix(Self.serializedPrefix) else { return nil }
-        let payload = serialized.dropFirst(Self.serializedPrefix.count)
+        let stepPrefix = "step-path:"
+        controlledSteps = serialized.hasPrefix(stepPrefix)
+        let prefix = controlledSteps ? stepPrefix : Self.serializedPrefix
+        guard serialized.hasPrefix(prefix) else { return nil }
+        let payload = serialized.dropFirst(prefix.count)
         let components = payload.split(separator: ":", omittingEmptySubsequences: false)
         guard components.count == 2,
               let iteration = Int(components[1]), (1...10_000).contains(iteration)
@@ -522,13 +527,15 @@ final class GameControlForwarder {
     @discardableResult
     func restorePlayerCheckpoint(
         _ checkpoint: RecordedGameCheckpoint,
+        controlledStep: Bool = false,
         completion: @escaping (Bool, String?) -> Void
     ) -> Bool {
         guard checkpoint.hasFiniteCoordinates else { return false }
         return stateQueue.sync {
             guard started, transportReady, playerCheckpointCapabilityAvailable,
                   let controlSessionID, pendingCheckpointCommands.isEmpty,
-                  !pauseDesired, !pauseConfirmed, !pathPlaybackActive, botLease.sessionID == nil else { return false }
+                  (controlledStep ? stepOwnsPause && pauseConfirmed && pathPlaybackActive
+                                  : !pauseDesired && !pauseConfirmed && !pathPlaybackActive), botLease.sessionID == nil else { return false }
             awaitingFreshPress = true
             physicalKeyReconciler.reset()
             sendLocked(sender.releaseAll())
@@ -1821,6 +1828,8 @@ extension GameControlForwarder {
     }
 
     var controlledPauseIsReady: Bool { stateQueue.sync { stepOwnsPause && pauseConfirmed } }
+
+    var hasPendingCheckpoint: Bool { stateQueue.sync { !pendingCheckpointCommands.isEmpty } }
 
     func advanceControlledReplay(_ tick: ReplayTick?) async throws -> ControlledFrameAck {
         try await withCheckedThrowingContinuation { reply in

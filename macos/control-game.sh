@@ -1,16 +1,16 @@
 #!/bin/zsh
 set -euo pipefail
 
-if [[ "${1:-}" == replay ]]; then
+if [[ "${1:-}" == replay || "${1:-}" == step ]]; then
   if (( $# != 3 )); then
-    print -u2 "usage: $0 replay path-file.json iteration"
+    print -u2 "usage: $0 replay|step path-file.json iteration"
     exit 64
   fi
-  hkv_command="replay-path:$2:$3"
+  hkv_command="$1-path:$2:$3"
 else
   if (( $# < 1 || $# > 2 )); then
     print -u2 "usage: $0 left|right|down|up|a|z|x|inventory|pause [seconds]"
-    print -u2 "       $0 replay path-file.json iteration"
+    print -u2 "       $0 replay|step path-file.json iteration"
     exit 64
   fi
   hkv_command="$1:${2:-1.5}"

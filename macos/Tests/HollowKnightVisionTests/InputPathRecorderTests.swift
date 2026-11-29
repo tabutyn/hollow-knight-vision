@@ -8,6 +8,7 @@ final class InputPathRecorderTests: XCTestCase {
         var failAt: Int?
         var ticks = [Int]()
         var boundaries = 0
+        var restores = 0
         let session = UUID()
 
         func advanceControlledReplay(_ tick: ReplayTick?) async throws -> ControlledFrameAck {
@@ -28,13 +29,21 @@ final class InputPathRecorderTests: XCTestCase {
                              cameraTargetX: 0, cameraTargetY: 0, cameraTargetZ: 0, sceneMasks: []), nil)
             return true
         }
+
+        func restorePlayerCheckpoint(_ checkpoint: RecordedGameCheckpoint, controlledStep: Bool,
+                                     completion: @escaping (Bool, String?) -> Void) -> Bool {
+            XCTAssertTrue(controlledStep)
+            restores += 1
+            completion(true, nil)
+            return true
+        }
     }
 
     @MainActor
     func testStepFailurePreservesThePassedBoundaryAndRetryRemeasuresEveryTick() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
-        let source = RecordedInputPath(id: UUID(), createdAt: Date(), duration: 1.05, events: [], trackingSamples: [],
+        let source = RecordedInputPath(id: UUID(), createdAt: Date(), duration: 1.05, startCheckpoint: makeCheckpoint(), events: [], trackingSamples: [],
             groundTruthSamples: [.init(offset: 0, receivedTimestamp: 5, sample: makeGroundTruth(sequence: 1))])
         let progress = root.appendingPathComponent("progress")
         let attempt = root.appendingPathComponent("first")
@@ -53,6 +62,7 @@ final class InputPathRecorderTests: XCTestCase {
         session.advance()
         await fulfillment(of: [failed], timeout: 3)
         XCTAssertEqual(fixture.boundaries, 2)
+        XCTAssertEqual(fixture.restores, 1)
         let detail = try JSONDecoder().decode(ReplayStepReport.self,
             from: Data(contentsOf: attempt.appendingPathComponent("second-0002.json")))
         XCTAssertNotNil(detail.failure)
@@ -685,6 +695,8 @@ final class InputPathRecorderTests: XCTestCase {
             GamePathPlaybackCommand(fileName: name, iteration: 101)
         )
         XCTAssertNil(GamePathPlaybackCommand(serialized: "replay-path:\(name):10001"))
+        XCTAssertEqual(GamePathPlaybackCommand(serialized: "step-path:\(name):1")?.controlledSteps, true)
+        XCTAssertNil(GamePathPlaybackCommand(serialized: "step-path:../\(name):1"))
     }
 
     private func makeCheckpoint() -> RecordedGameCheckpoint {

@@ -120,7 +120,7 @@ struct ReplayStepReport: Codable {
 }
 
 enum ReplayStepPhase {
-    case checking, paused, passed, failed
+    case restoring, checking, paused, passed, failed
 }
 
 protocol ControlledReplayReceiver: AnyObject {
@@ -128,6 +128,8 @@ protocol ControlledReplayReceiver: AnyObject {
     func advanceControlledReplay(_ tick: ReplayTick?) async throws -> ControlledFrameAck
     func capturePlayerCheckpoint(controlledStep: Bool,
                                  completion: @escaping (RecordedGameCheckpoint?, String?) -> Void) -> Bool
+    func restorePlayerCheckpoint(_ checkpoint: RecordedGameCheckpoint, controlledStep: Bool,
+                                 completion: @escaping (Bool, String?) -> Void) -> Bool
 }
 
 extension GameControlForwarder: ControlledReplayReceiver {}
@@ -143,23 +145,29 @@ extension PlaybackDivergenceMonitor: ControlledReplayMeasurements {}
 final class ControlledReplaySession {
     private var timeline: ReplayStepTimeline
     private let sourceID: UUID
+    private let startCheckpoint: RecordedGameCheckpoint
     private let directory: URL
     private let progressFile: URL
     private let resumeSecond: Int
     private let controls: ControlledReplayReceiver
     private let monitor: ControlledReplayMeasurements
+    private let restored: @MainActor () async -> Void
     private let present: (String, ReplayStepPhase) -> Void
     private var task: Task<Void, Never>?
     private var canAdvance = true
 
     init(path: RecordedInputPath, directory: URL, progressRoot: URL, restart: Bool,
          controls: ControlledReplayReceiver, monitor: ControlledReplayMeasurements,
+         restored: @escaping @MainActor () async -> Void = {},
          present: @escaping (String, ReplayStepPhase) -> Void) throws {
         timeline = try ReplayStepTimeline(path: path)
+        guard let checkpoint = path.startCheckpoint else { throw ReplayStepFailure("Step replay needs a start checkpoint.") }
+        startCheckpoint = checkpoint
         sourceID = path.id
         self.directory = directory
         self.controls = controls
         self.monitor = monitor
+        self.restored = restored
         self.present = present
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: progressRoot, withIntermediateDirectories: true)
@@ -207,7 +215,8 @@ final class ControlledReplaySession {
         defer { task = nil }
         repeat {
             let second = timeline.index / 30
-            present(second < resumeSecond ? "Rechecking second \(second + 1)…" : "Checking second \(second + 1)…", .checking)
+            if second == 0 { present("Restoring the paused game…", .restoring) }
+            else { presentChecking(second) }
             guard await runSecond(second), !Task.isCancelled else { return }
             canAdvance = !timeline.isAtEnd
             if second >= resumeSecond || !canAdvance {
@@ -218,10 +227,30 @@ final class ControlledReplaySession {
         } while !Task.isCancelled
     }
 
+    private func presentChecking(_ second: Int) {
+        present(second < resumeSecond ? "Rechecking second \(second + 1)…" : "Checking second \(second + 1)…", .checking)
+    }
+
+    private func restoreStart() async throws {
+        let _: Bool = try await until("The receiver did not pause the game.") { controls.controlledPauseIsReady ? true : nil }
+        try await withCheckedThrowingContinuation { (reply: CheckedContinuation<Void, Error>) in
+            let requested = controls.restorePlayerCheckpoint(startCheckpoint, controlledStep: true) { success, failure in
+                if success { reply.resume() }
+                else { reply.resume(throwing: ReplayStepFailure(failure ?? "The receiver could not restore the start checkpoint.")) }
+            }
+            if !requested { reply.resume(throwing: ReplayStepFailure("The paused receiver rejected the start checkpoint.")) }
+        }
+        try Task.checkCancellation()
+        await restored()
+        try Task.checkCancellation()
+    }
+
     private func runSecond(_ second: Int) async -> Bool {
         var report = ReplayStepReport(sourcePathID: sourceID, second: second)
         do {
             if second == 0 {
+                try await restoreStart()
+                presentChecking(second)
                 let _: Bool = try await until("No aligned visual frame arrived from the paused game.") {
                     self.controls.controlledPauseIsReady && self.monitor.hasAlignedFrame ? true : nil
                 }
