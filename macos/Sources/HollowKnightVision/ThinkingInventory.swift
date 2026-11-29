@@ -9,10 +9,10 @@ enum ThinkingInventory {
 
     // Query the local runtimes before submitting work. Merely opening the Notebook
     // must not pull a model from disk or evict a player's current Thinking model.
-    static func resident(preferred: ThinkingModel) async throws -> Resident? {
+    static func resident(preferred: ThinkingModel, useCompatibilityService: Bool? = nil) async throws -> Resident? {
         struct Item: Decodable { let name: String; let context_length: Int? }
-        struct Inventory: Decodable { let models: [Item] }
-        let separate = UserDefaults.standard.bool(forKey: ThinkingClient.llamaCompatibilityKey)
+        struct Inventory: Decodable { let models: [Item?] }
+        let separate = useCompatibilityService ?? UserDefaults.standard.bool(forKey: ThinkingClient.llamaCompatibilityKey)
         let primary = ThinkingClient.primary, compatible = ThinkingClient.compatible
         let servers = !separate ? [primary] : preferred == .llama ? [compatible, primary] : [primary, compatible]
         var reachable = false
@@ -24,7 +24,7 @@ enum ThinkingInventory {
                   (response as? HTTPURLResponse)?.statusCode == 200,
                   let list = try? JSONDecoder().decode(Inventory.self, from: data) else { continue }
             reachable = true
-            for item in list.models {
+            for case let item? in list.models {
                 guard let model = ThinkingModel(rawValue: item.name) else { continue }
                 let found = Resident(model: model, server: server, contextLength: item.context_length)
                 if model == preferred { return found }
