@@ -12,6 +12,7 @@ import uuid
 
 from hkv_bot_dataset import FEATURE_COUNT, FEATURE_NAMES, HELD_ATTACK_COST, HISTORY_LENGTH, SCHEMA_VERSION, SCHEMAS, collect, demonstration_controls, read_session, recover_exit_path, apply_exit_path_evidence, main as export_dataset
 from bot_audit import inspect as inspect_archive
+from bot_training_device import add_device_argument
 from train_behavior_cloning import fighting_frames, train
 from export_bot_policy import export_policy, write_parity_fixture
 from bot_action_history import sequential_inputs
@@ -119,7 +120,7 @@ def snapshot_exit_path_evidence(source, sidecar, destination, replay_root=None):
 
 
 def run_job(root, selection, run_id, baseline=None, epochs=160, domain=None, wall_extractor=None, recovery_session=None,
-            upgrade_observations=False, follow_playback=False, exit_path=None, reuse_validation=False, native_verifier=None):
+            upgrade_observations=False, follow_playback=False, exit_path=None, reuse_validation=False, native_verifier=None, device=None):
     models = Path(root) / 'models'
     if domain is not None:
         models /= domain
@@ -128,11 +129,11 @@ def run_job(root, selection, run_id, baseline=None, epochs=160, domain=None, wal
             baseline = playback_checkpoint(models, domain, Path(baseline) if baseline else None,
                                            native_verifier=native_verifier)
         return _run_job(root, selection, run_id, baseline, epochs, domain, wall_extractor, recovery_session,
-                        upgrade_observations, exit_path, reuse_validation, native_verifier)
+                        upgrade_observations, exit_path, reuse_validation, native_verifier, device)
 
 
 def _run_job(root, selection, run_id, baseline, epochs, domain, wall_extractor, recovery_session,
-             upgrade_observations, exit_path=None, reuse_validation=False, native_verifier=None):
+             upgrade_observations, exit_path=None, reuse_validation=False, native_verifier=None, device=None):
     import numpy as np
     from stable_baselines3 import PPO
     root = Path(root)
@@ -294,7 +295,7 @@ def _run_job(root, selection, run_id, baseline, epochs, domain, wall_extractor, 
         raise ValueError('Training parent belongs to a different bot domain')
     gym_states = gym_observations(root, domain, Path(baseline), prior) if baseline and domain else None
     gym_routes = gym_observations(root, domain, Path(baseline), prior, routes=True) if baseline and domain else None
-    manifest = train(dataset, candidate_directory, epochs=epochs, validation_session_ids=validation_sessions,
+    manifest = train(dataset, candidate_directory, epochs=epochs, device=device, validation_session_ids=validation_sessions,
                      recovery_session=recovery_session, parent=baseline, gym_states=gym_states, gym_routes=gym_routes,
                      name='Hollow Knight Bot · ' + datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M UTC'))
     if baseline:
@@ -401,7 +402,7 @@ def _run_job(root, selection, run_id, baseline, epochs, domain, wall_extractor, 
               'combatTraining': {**manifest['combatTraining'], 'attackRecall': final_validation.get('combat_attack_recall'),
                                  'releaseRecall': final_validation.get('combat_release_recall')},
               'bestEpoch': best_epoch['epoch']}
-    for key in ('parentPolicy', 'lastGymPolicy', 'gymRetention'):
+    for key in ('parentPolicy', 'lastGymPolicy', 'gymRetention', 'trainingDevice'):
         if key in manifest:
             result[key] = manifest[key]
     temporary = candidate_directory / '.training-result.tmp'
@@ -430,6 +431,7 @@ if __name__ == '__main__':
     parser.add_argument('--exit-path-labels', type=Path)
     parser.add_argument('--exit-path-connections', type=Path)
     parser.add_argument('--exit-path-objective', type=float, nargs=2, metavar=('X', 'Y'))
+    add_device_argument(parser)
     args = parser.parse_args()
     if args.native_verifier and not args.domain:
         parser.error('Native verification requires a bot domain')
@@ -440,4 +442,4 @@ if __name__ == '__main__':
     exit_path = exit_args if all(x is not None for x in exit_args) else None
     run_job(args.root, args.selection, args.run_id, args.baseline, args.epochs, args.domain, args.wall_extractor,
             args.recovery_session, args.upgrade_observations, args.follow_playback, exit_path, args.reuse_validation,
-            args.native_verifier)
+            args.native_verifier, args.device)

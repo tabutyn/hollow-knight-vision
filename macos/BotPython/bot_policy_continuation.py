@@ -41,7 +41,7 @@ def playback_checkpoint(models, domain, fallback=None, *, native_verifier=None):
     return current if current and latest.name == selection.get("manualChoiceThrough") else latest
 
 
-def load_parent(directory, environment):
+def load_parent(directory, environment, device="cpu"):
     import torch
     from stable_baselines3 import PPO
 
@@ -52,7 +52,7 @@ def load_parent(directory, environment):
     if (names is None or names != manifest.get("featureNames") or manifest.get("historyLength") != HISTORY_LENGTH
             or manifest.get("actionSizes") != ACTION_SIZES or hashlib.sha256(path.read_bytes()).hexdigest() != manifest.get("modelSHA256")):
         raise ValueError("Training parent checkpoint or observation contract failed verification")
-    parent = PPO.load(path, device="cpu")
+    parent = PPO.load(path, device=device)
     if parent.observation_space.shape != (len(names) * HISTORY_LENGTH,) or parent.action_space.nvec.tolist() != ACTION_SIZES:
         raise ValueError("Training parent network does not match its manifest")
     if names == FEATURE_NAMES:
@@ -60,7 +60,7 @@ def load_parent(directory, environment):
 
     # An observation upgrade can add inputs or retire old fields. Transfer both
     # networks by feature name in each history frame. New columns start silent.
-    child = PPO("MlpPolicy", environment, device="cpu", policy_kwargs=parent.policy_kwargs)
+    child = PPO("MlpPolicy", environment, device=device, policy_kwargs=parent.policy_kwargs)
     old = parent.policy.state_dict()
     weights = child.policy.state_dict()
     shared = [(i, FEATURE_NAMES.index(name)) for i, name in enumerate(names) if name in FEATURE_NAMES

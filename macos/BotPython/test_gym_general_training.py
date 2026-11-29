@@ -265,7 +265,7 @@ class GeneralPracticeTests(unittest.TestCase):
             np.savez(shelf / "6_300000.npz", observations=observations)
             heads = [None, None, SimpleNamespace(probs=torch.tensor([[.9, .1]] * 8)),
                      SimpleNamespace(probs=torch.tensor([[.01, .99]] * 8))]
-            policy = SimpleNamespace(get_distribution=lambda _: SimpleNamespace(distribution=heads))
+            policy = SimpleNamespace(device="cpu", get_distribution=lambda _: SimpleNamespace(distribution=heads))
             self.assertEqual(practice_temperatures(policy, root, 7, schema, 3, 4), (1.0, 1.0))
             heads[2].probs[:, 1] = .01
             heads[3].probs[:, 0] = .2

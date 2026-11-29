@@ -18,7 +18,7 @@ class ColumnExtractor(BaseFeaturesExtractor):
         return observations.index_select(-1, self.indices)
 
 
-def warm_start(source, env, columns, seed):
+def warm_start(source, env, columns, seed, device="cpu"):
     """Use identical PPO settings and fresh optimizers for the two matched branches."""
     if (source.policy_class != ActorCriticPolicy or type(source.policy.features_extractor) != FlattenExtractor
             or source.observation_space != env.observation_space or source.action_space != env.action_space):
@@ -26,7 +26,7 @@ def warm_start(source, env, columns, seed):
     kwargs = dict(source.policy_kwargs)
     if columns is not None:
         kwargs.update(features_extractor_class=ColumnExtractor, features_extractor_kwargs={"columns": columns})
-    model = PPO(source.policy_class, env, policy_kwargs=kwargs, seed=seed, device="cpu",
+    model = PPO(source.policy_class, env, policy_kwargs=kwargs, seed=seed, device=device,
                 learning_rate=source.lr_schedule(1.0), n_steps=source.n_steps, n_epochs=source.n_epochs,
                 batch_size=source.batch_size, gamma=source.gamma, gae_lambda=source.gae_lambda,
                 clip_range=source.clip_range(1.0),

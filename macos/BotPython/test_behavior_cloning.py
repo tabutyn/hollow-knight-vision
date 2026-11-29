@@ -2,6 +2,7 @@ import contextlib
 import importlib.util
 import io
 import json
+import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -99,7 +100,9 @@ class BehaviorCloningTests(unittest.TestCase):
             archive = root / "dataset.npz"
             with contextlib.redirect_stdout(io.StringIO()):
                 self.assertEqual(dataset.main(["export", str(root), "--output", str(archive)]), 0)
-                report = train(archive, root / "policy", epochs=3, batch_size=16)
+                device = os.getenv("HKV_TEST_BOT_DEVICE", "cpu")
+                report = train(archive, root / "policy", epochs=3, batch_size=16, device=device)
+            self.assertEqual(report["trainingDevice"]["effective"], device)
             self.assertTrue(set(report["trainingSessions"]).isdisjoint(report["validationSessions"]))
             self.assertEqual(report["stage"], "behavior-cloning")
             self.assertFalse(report["criticTrained"])
