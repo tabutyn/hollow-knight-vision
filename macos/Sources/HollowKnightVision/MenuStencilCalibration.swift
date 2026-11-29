@@ -368,10 +368,9 @@ enum MenuStencilCalibrationGenerator {
             }
             var exampleBySelection = [String: SavedLabelingExample]()
             for example in compatible {
-                guard let selected = selectedIdentifier(
-                    in: example,
-                    scene: scene
-                ) else { continue }
+                guard let selected = MenuStencilCatalog.selectedIdentifier(
+                    in: example, width: scene.referenceWidth, height: scene.referenceHeight
+                ), scene.options.contains(where: { $0.classIdentifier == selected }) else { continue }
                 if let current = exampleBySelection[selected],
                    current.manifest.createdAt >= example.manifest.createdAt {
                     continue
@@ -835,45 +834,6 @@ enum MenuStencilCalibrationGenerator {
     ) -> (index: Int, error: Double) {
         candidates.enumerated().max { $0.element.error < $1.element.error }
             .map { ($0.offset, $0.element.error) } ?? (0, .infinity)
-    }
-
-    private static func selectedIdentifier(
-        in example: SavedLabelingExample,
-        scene: MenuStencilCatalog.Scene
-    ) -> String? {
-        let selectors = example.manifest.annotations.filter {
-            !$0.isHardNegative && LabelingClassIdentity.matches(
-                $0.classIdentifier,
-                LabelingClassIdentity.selectDecoration
-            )
-        }
-        guard selectors.count >= 2 else { return nil }
-        let centerY = selectors.map { $0.y + $0.height * 0.5 }
-            .reduce(0, +) / Double(selectors.count)
-        let selectorX = selectors.map { $0.x + $0.width * 0.5 }.sorted()
-        let leftX = selectorX.first!
-        let rightX = selectorX.last!
-        let selected = example.manifest.annotations.filter {
-            !$0.isHardNegative
-                && !LabelingClassIdentity.matches(
-                    $0.classIdentifier,
-                    LabelingClassIdentity.selectDecoration
-                )
-                && $0.width * $0.height <= 5_000.0 / Double(
-                    scene.referenceWidth * scene.referenceHeight
-                )
-                && $0.x > leftX
-                && $0.x + $0.width < rightX
-        }.min {
-            abs($0.y + $0.height * 0.5 - centerY)
-                < abs($1.y + $1.height * 0.5 - centerY)
-        }.map {
-            LabelingClassIdentity.canonicalIdentifier($0.classIdentifier)
-        }
-        guard let selected,
-              scene.options.contains(where: { $0.classIdentifier == selected })
-        else { return nil }
-        return selected
     }
 
     private static func selectorBounds(

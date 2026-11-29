@@ -1794,7 +1794,7 @@ struct MenuStencilCatalog {
         )
     }
 
-    private static func selectedIdentifier(
+    static func selectedIdentifier(
         in example: SavedLabelingExample,
         width: Int,
         height: Int
