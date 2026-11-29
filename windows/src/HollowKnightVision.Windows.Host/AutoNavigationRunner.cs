@@ -149,7 +149,8 @@ public static class AutoNavigationRunner
     {
         try
         {
-            var artifacts = new LabelingModelVersionStore(Path.Combine(supportRoot, "models-v1"))
+            var modelRoot = LabelingModelLifecycle.ResolveSupportRoot(supportRoot);
+            var artifacts = new LabelingModelVersionStore(Path.Combine(modelRoot, "models-v1"))
                 .ActiveModelArtifacts()
                 .Where(artifact => artifact.TrainedClassIdentifiers?.Contains(LiveObjectDetectionPostprocessor.Knight) == true
                     && File.Exists(artifact.ModelPath))
