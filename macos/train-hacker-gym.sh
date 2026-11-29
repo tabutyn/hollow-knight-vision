@@ -1,11 +1,6 @@
 #!/bin/zsh
 set -euo pipefail
 script_dir=${0:A:h}
-python=${HKV_BOT_PYTHON:-"$script_dir/.bot-venv/bin/python"}
-if [[ ! -x "$python" ]]; then
-  print -u2 "Set up the bot environment with macos/setup-bot-trainer.sh."
-  exit 69
-fi
 game_bundle=${HKV_GAME_APP:-}
 if [[ -z "$game_bundle" ]]; then
   candidates=("$HOME/Applications/Hollow Knight.app" "/Applications/Hollow Knight.app"
@@ -21,4 +16,4 @@ if [[ ! -d "$game_bundle/Contents/MacOS" ]]; then
   exit 69
 fi
 binary=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$game_bundle/Contents/Info.plist")
-exec /usr/bin/caffeinate -i "$python" "$script_dir/BotPython/train_hacker_gym.py" --game "$game_bundle/Contents/MacOS/$binary" "$@"
+exec /usr/bin/caffeinate -i "$script_dir/setup-bot-trainer.sh" --run "$script_dir/BotPython/train_hacker_gym.py" --game "$game_bundle/Contents/MacOS/$binary" "$@"
