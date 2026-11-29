@@ -1,3 +1,4 @@
+import Combine
 import CoreImage
 import Foundation
 import XCTest
@@ -85,6 +86,44 @@ final class AtlasStateStoreTests: XCTestCase {
         try Data(repeating: 9, count: 4_096).write(to: frames.appendingPathComponent("two.png"))
 
         XCTAssertGreaterThanOrEqual(try AtlasDiskUsage.allocatedByteCount(at: workspace), 12_288)
+    }
+
+    @MainActor
+    func testStoppedAndRejectedLiveReplayReturnToAutoSave() async throws {
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? files.removeItem(at: root) }
+        let world = root.appendingPathComponent("active", isDirectory: true)
+        let model = LiveCaptureModel(gameMode: .modded, visualReplayMode: true, worldRootOverride: world)
+        model.configureGameMode(.normal)
+        let checkpoint = RecordedGameCheckpoint(
+            sceneName: "Tutorial_01", heroX: 10, heroY: 4, heroZ: 0,
+            velocityX: 0, velocityY: 0, facingRight: true, grounded: true,
+            cameraX: 11, cameraY: 6, cameraZ: -38.1,
+            cameraTargetX: 11, cameraTargetY: 6, cameraTargetZ: 0)
+        let path = RecordedInputPath(id: UUID(), createdAt: Date(), duration: 1, startCheckpoint: checkpoint,
+                                     events: [], trackingSamples: [])
+        let manifest = world.appendingPathComponent("manifest.json")
+        let topology = world.appendingPathComponent("visual-rooms.json")
+        let original = try Data(contentsOf: manifest)
+        let originalTopology = try Data(contentsOf: topology)
+        for stopImmediately in [true, false] {
+            let finished = expectation(description: "Replay returned to Auto Save")
+            let subscription = model.$isPathPlaybackActive.dropFirst().filter { !$0 }.sink { _ in finished.fulfill() }
+            XCTAssertTrue(model.restoreAndStartPathPlayback(path, iteration: 1))
+            if stopImmediately { model.togglePathRecording() }
+            await fulfillment(of: [finished], timeout: 12)
+            subscription.cancel()
+            XCTAssertEqual(model.pathRecordingIssue, stopImmediately ? "Replay stopped." : "Start-position restore was not accepted")
+            XCTAssertFalse(model.isPathCheckpointPending)
+            XCTAssertEqual(try Data(contentsOf: manifest), original)
+            XCTAssertEqual(try Data(contentsOf: topology), originalTopology)
+        }
+        let scratchWorlds = try files.contentsOfDirectory(atPath: root.appendingPathComponent("replay-atlases-v1").path)
+        XCTAssertEqual(scratchWorlds.count, 2)
+        for name in scratchWorlds {
+            XCTAssertTrue(files.fileExists(atPath: root.appendingPathComponent("replay-atlases-v1/\(name)/settling/manifest.json").path))
+        }
     }
 
     func testLoadingSavedWorldWithoutManifestPreservesActiveAndSavedWorlds() throws {

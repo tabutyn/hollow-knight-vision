@@ -476,7 +476,9 @@ final class LiveCaptureModel: NSObject, ObservableObject, @unchecked Sendable {
     // Vision and the render queue can first receive work at the same time;
     // construct this thread-safe pipeline before either queue starts.
     private let atlasPipeline: LiveAtlasPipeline
-    private let roomTopologyURL: URL
+    private var roomTopologyURL: URL? {
+        atlasPipeline.activeAutoSaveRootURL?.appendingPathComponent("visual-rooms.json")
+    }
     private var roomTopologyWritesEnabled = true
     private let atlasStateStore: AtlasStateStore
     private let hackerAtlasStateStore: AtlasStateStore
@@ -534,6 +536,17 @@ final class LiveCaptureModel: NSObject, ObservableObject, @unchecked Sendable {
     private let inputPathStore = InputPathStore()
     private let playbackDivergenceMonitor = PlaybackDivergenceMonitor()
     private var pathPlaybackAbortIssue: String?
+    private struct PathReplayAtlas {
+        let autoSave: URL
+        let directory: URL
+
+        var settling: URL { directory.appendingPathComponent("settling", isDirectory: true) }
+        var run: URL { directory.appendingPathComponent("run", isDirectory: true) }
+    }
+    private var pathReplayAtlas: PathReplayAtlas?
+    private var pathPlaybackFinishing = false
+    private var replayCheckpointInFlight = false
+    private let replayAtlasIsolated = OSAllocatedUnfairLock(initialState: false)
     private let inputPathLog = Logger(
         subsystem: "com.ballroller.hollow-knight-vision",
         category: "input-path"
@@ -823,7 +836,6 @@ final class LiveCaptureModel: NSObject, ObservableObject, @unchecked Sendable {
         let hackerRoot = HackerAtlasArchiveStore.rootURL(beside: worldRootURL)
         hackerAtlasStateStore = AtlasStateStore(rootURL: hackerRoot.appendingPathComponent("states", isDirectory: true))
         hackerAtlasActiveURL = hackerRoot.appendingPathComponent("active", isDirectory: true)
-        roomTopologyURL = worldRootURL.appendingPathComponent("visual-rooms.json")
         atlasPipeline = LiveAtlasPipeline(
             context: GroundMetalResources.shared.makeImageContext(),
             runsIntegrationSynchronously: visualReplayMode,
@@ -1141,6 +1153,7 @@ final class LiveCaptureModel: NSObject, ObservableObject, @unchecked Sendable {
     }
 
     func stopCapture() {
+        cancelPathPlayback()
         botDemonstrations.stop(reason: "capture-stopped")
         botPlayer.stop(reason: "Capture stopped")
         botDemo.stop(reason: "Capture stopped")
@@ -1393,6 +1406,14 @@ final class LiveCaptureModel: NSObject, ObservableObject, @unchecked Sendable {
     }
 
     func switchToProfileAtlas(_ launch: ProfileLaunch) {
+        guard pathReplayAtlas == nil else {
+            sampleQueue.async { [weak self] in
+                self?.profileLaunchPending = false
+                self?.profileLaunchDetector = ProfileLaunchDetector()
+                self?.profileAtlasGate.withLock { $0 = false }
+            }
+            return
+        }
         if !switchingProfileAtlas { resetLiveBlockades() }
         notebookProfile = nil
         switchingProfileAtlas = true
@@ -1489,8 +1510,7 @@ final class LiveCaptureModel: NSObject, ObservableObject, @unchecked Sendable {
         performAtlasManagement(replacingActiveWorld: true) { [self] in try purgeActiveAtlas() }
     }
 
-    /// Replaces the active auto-save and permanently removes its archived
-    /// contents. This is shared by Manage Atlas and deterministic path replay.
+    /// Replaces the active auto-save and permanently removes its archived contents.
     private func purgeActiveAtlas() throws -> LiveAtlasLoadedState {
         guard atlasPipeline.reset(anchorPosition: .zero) else {
             throw NSError(
@@ -1531,14 +1551,16 @@ final class LiveCaptureModel: NSObject, ObservableObject, @unchecked Sendable {
     /// the active world and starts a fresh capture/pose epoch.
     private func performAtlasManagement(
         replacingActiveWorld: Bool = false,
+        forPathPlayback: Bool = false,
         _ operation: @escaping () throws -> LiveAtlasLoadedState?,
         completion: ((Error?) -> Void)? = nil
     ) {
-        guard !atlasManagementBusy else {
-            completion?(NSError(
-                domain: "HollowKnightVision.Atlas", code: 3,
-                userInfo: [NSLocalizedDescriptionKey: "Atlas management is already in progress."]
-            ))
+        let replayBlocksManagement = pathReplayAtlas != nil && !forPathPlayback
+        guard !atlasManagementBusy, !replayBlocksManagement else {
+            let issue = replayBlocksManagement ? "Finish replay before managing Auto Save." : "Atlas management is already in progress."
+            atlasManagementIssue = issue
+            completion?(NSError(domain: "HollowKnightVision.Atlas", code: 3,
+                userInfo: [NSLocalizedDescriptionKey: issue]))
             return
         }
         atlasManagementBusy = true
@@ -1576,7 +1598,7 @@ final class LiveCaptureModel: NSObject, ObservableObject, @unchecked Sendable {
                     }
                     self.atlasPipeline.rebuildAtlasForRoomComposition()
                 }
-                let states = try self.atlasStateStore.list()
+                let states = forPathPlayback ? nil : try self.atlasStateStore.list()
                 let autoSave = self.atlasPipeline.activeAutoSaveSummary()
                 DispatchQueue.main.async {
                     if let loaded {
@@ -1614,7 +1636,7 @@ final class LiveCaptureModel: NSObject, ObservableObject, @unchecked Sendable {
                     if loaded != nil || priorProfile != autoSave.profile {
                         self.resetLiveBlockades()
                     }
-                    self.atlasSavedStates = states
+                    if let states { self.atlasSavedStates = states }
                     self.atlasAutoSave = autoSave
                     self.worldStorageIssue = self.atlasPipeline.worldPersistenceIssue
                     self.atlasManagementBusy = false
@@ -1633,6 +1655,7 @@ final class LiveCaptureModel: NSObject, ObservableObject, @unchecked Sendable {
 
     func configureGameMode(_ mode: HollowKnightRuntimeMode) {
         guard gameMode != mode else { return }
+        cancelPathPlayback()
         botDemonstrations.stop(reason: "game-mode-changed")
         botPlayer.stop(reason: "Game mode changed")
         botDemo.stop(reason: "Game mode changed")
@@ -1667,6 +1690,7 @@ final class LiveCaptureModel: NSObject, ObservableObject, @unchecked Sendable {
     }
 
     func stopGameControls() {
+        cancelPathPlayback()
         botDemonstrations.stop(reason: "controls-stopped")
         botPlayer.stop(reason: "Controls stopped")
         botDemo.stop(reason: "Controls stopped")
@@ -1954,7 +1978,8 @@ final class LiveCaptureModel: NSObject, ObservableObject, @unchecked Sendable {
     }
 
     var canStartBotPlayback: Bool {
-        (botGameplayReady || (botPlayer.allowsInGameMenu && canStartBotDemo)) && gameMode == .modded && !botDemonstrations.isRecording
+        !isPathPlaybackActive && (botGameplayReady || (botPlayer.allowsInGameMenu && canStartBotDemo))
+            && gameMode == .modded && !botDemonstrations.isRecording
             && !botPlayer.isLoading
             && (!botDemo.isActive || botDemo.isHandingOff || botDemo.isPlaying)
     }
@@ -2017,6 +2042,9 @@ final class LiveCaptureModel: NSObject, ObservableObject, @unchecked Sendable {
         worldSnapshot: LiveWorldSnapshot
     ) -> VisualRoomSnapshot {
         roomTopologyWritesEnabled = true
+        guard let roomTopologyURL else {
+            return publishRoomTopology(visualRoomTracker.restoreDisconnectedRooms(from: worldSnapshot))
+        }
         do {
             var restored = try visualRoomTracker.restoreOrImportDisconnectedRooms(
                 from: roomTopologyURL, world: worldSnapshot)
@@ -2039,7 +2067,7 @@ final class LiveCaptureModel: NSObject, ObservableObject, @unchecked Sendable {
     }
 
     private func persistRoomTopology() {
-        guard roomTopologyWritesEnabled else { return }
+        guard roomTopologyWritesEnabled, let roomTopologyURL else { return }
         do {
             try visualRoomTracker.saveTopology(to: roomTopologyURL)
         } catch {
@@ -2168,7 +2196,11 @@ final class LiveCaptureModel: NSObject, ObservableObject, @unchecked Sendable {
     }
 
     func togglePathRecording() {
-        guard !isPathPlaybackActive, !isPathCheckpointPending else { return }
+        if isPathPlaybackActive {
+            cancelPathPlayback()
+            return
+        }
+        guard !isPathCheckpointPending else { return }
         if isPathRecording {
             stopPathRecording()
         } else {
@@ -2324,7 +2356,6 @@ final class LiveCaptureModel: NSObject, ObservableObject, @unchecked Sendable {
                 let url = try self.inputPathStore.save(path)
                 DispatchQueue.main.async {
                     self.lastRecordedPathURL = url
-                    self.pathRecordingIssue = nil
                 }
                 self.inputPathLog.notice("saved path=\(url.path, privacy: .public)")
             } catch {
@@ -2456,11 +2487,19 @@ final class LiveCaptureModel: NSObject, ObservableObject, @unchecked Sendable {
         }
     }
 
-    private func restoreAndStartPathPlayback(
+    func restoreAndStartPathPlayback(
         _ path: RecordedInputPath,
         iteration: Int
     ) -> Bool {
-        guard path.startCheckpoint != nil else { return false }
+        guard path.startCheckpoint != nil, canStartPathRecording, !isPathRecording,
+              !atlasManagementBusy, !switchingProfileAtlas, !hackerAtlasManagementBusy, pathReplayAtlas == nil,
+              let autoSave = atlasPipeline.activeAutoSaveRootURL else { return false }
+        let directory = autoSave.deletingLastPathComponent()
+            .appendingPathComponent("replay-atlases-v1", isDirectory: true)
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let atlas = PathReplayAtlas(autoSave: autoSave, directory: directory)
+        pathReplayAtlas = atlas
+        replayAtlasIsolated.withLock { $0 = true }
         isPathCheckpointPending = true
         isPathPlaybackActive = true
         pathPlaybackIteration = iteration
@@ -2470,26 +2509,27 @@ final class LiveCaptureModel: NSObject, ObservableObject, @unchecked Sendable {
         playbackDivergenceMonitor.prepare()
         gameControlForwarder.setRenderFrameMarkerEnabled(true)
         setPlaybackPreparationCapturePaused(true)
-        // Reset the visual epoch before moving the game. Restoring first and
-        // then restoring again after deletion visibly looped the one-way route
-        // back to Room 1 twice even though playback itself never loops.
+        // Keep preparation and measured captures in separate scratch worlds.
         performAtlasManagement(
-            replacingActiveWorld: true,
-            { [self] in try self.purgeActiveAtlas() },
+            replacingActiveWorld: true, forPathPlayback: true,
+            { [self] in
+                sampleQueue.sync {}
+                visionQueue.sync {}
+                hackerAtlasQueue.sync {}
+                return try atlasPipeline.switchWorld(to: atlas.settling, createIfMissing: true)
+            },
             completion: { [weak self] resetError in
                 guard let self, self.isPathPlaybackActive,
-                      self.pathPlaybackIteration == iteration else { return }
-                guard resetError == nil else {
-                    self.setPlaybackPreparationCapturePaused(false)
-                    self.abortPathPlayback(
-                        "Replay atlas reset failed: \(resetError!.localizedDescription)"
-                    )
+                      self.pathReplayAtlas?.directory == atlas.directory,
+                      !self.pathPlaybackFinishing else { return }
+                if let resetError {
+                    self.abortPathPlayback("Replay Atlas setup failed: " + resetError.localizedDescription)
                     return
                 }
                 self.inputPathLog.notice(
                     "fresh atlas source=\(path.id.uuidString, privacy: .public) iteration=\(iteration, privacy: .public)"
                 )
-                self.restoreOnceAfterAtlasReset(path, iteration: iteration)
+                self.restoreOnceAfterAtlasReset(path, atlas: atlas, iteration: iteration)
             }
         )
         return true
@@ -2497,17 +2537,19 @@ final class LiveCaptureModel: NSObject, ObservableObject, @unchecked Sendable {
 
     private func restoreOnceAfterAtlasReset(
         _ path: RecordedInputPath,
+        atlas: PathReplayAtlas,
         iteration: Int
     ) {
         guard let checkpoint = path.startCheckpoint else {
             abortPathPlayback("Saved path has no start position")
             return
         }
+        replayCheckpointInFlight = true
         let accepted = gameControlForwarder.restorePlayerCheckpoint(checkpoint) { [weak self] restored, failure in
-            guard let self, self.isPathPlaybackActive,
-                  self.pathPlaybackIteration == iteration else { return }
+            guard let self, self.pathReplayAtlas?.directory == atlas.directory else { return }
+            self.replayCheckpointInFlight = false
+            guard !self.pathPlaybackFinishing else { return }
             guard restored else {
-                self.setPlaybackPreparationCapturePaused(false)
                 self.abortPathPlayback(failure ?? "Start-position restore failed")
                 return
             }
@@ -2524,7 +2566,7 @@ final class LiveCaptureModel: NSObject, ObservableObject, @unchecked Sendable {
                 self.gameStartupCoordinator.restoreGameplaySession()
                 let restoredAt = ProcessInfo.processInfo.systemUptime
                 self.waitForFreshGroundBeforePathPlayback(
-                    path,
+                    path, atlas: atlas,
                     iteration: iteration,
                     deadline: ProcessInfo.processInfo.systemUptime
                         + Self.pathPlaybackReadinessTimeoutSeconds,
@@ -2535,7 +2577,7 @@ final class LiveCaptureModel: NSObject, ObservableObject, @unchecked Sendable {
             }
         }
         if !accepted {
-            setPlaybackPreparationCapturePaused(false)
+            replayCheckpointInFlight = false
             abortPathPlayback("Start-position restore was not accepted")
             return
         }
@@ -2544,17 +2586,64 @@ final class LiveCaptureModel: NSObject, ObservableObject, @unchecked Sendable {
         )
     }
 
+    private func cancelPathPlayback() {
+        guard isPathPlaybackActive, !pathPlaybackFinishing else { return }
+        gameControlForwarder.cancelPathPlayback()
+        abortPathPlayback("Replay stopped.")
+    }
+
     private func abortPathPlayback(_ issue: String) {
-        inputPathLog.error("playback preparation aborted: \(issue, privacy: .public)")
-        setPlaybackPreparationCapturePaused(false)
-        isPathCheckpointPending = false
-        isPathPlaybackActive = false
+        inputPathLog.error("playback aborted: \(issue, privacy: .public)")
+        endPathPlayback(issue: issue)
+    }
+
+    private func endPathPlayback(issue: String?) {
+        guard let atlas = pathReplayAtlas, !pathPlaybackFinishing else { return }
+        pathPlaybackFinishing = true
         pathPlaybackIteration = nil
-        pathRecordingStartedAt = nil
-        pathRecordingIssue = issue
         pathPlaybackAbortIssue = nil
+        pathRecordingIssue = issue
         playbackDivergenceMonitor.stop()
+        setPlaybackPreparationCapturePaused(true)
+        stopPathRecording()
         restoreRenderFrameMarkerPolicy()
+        restoreAutoSaveAfterReplay(atlas)
+    }
+
+    private func restoreAutoSaveAfterReplay(_ atlas: PathReplayAtlas) {
+        if atlasManagementBusy || replayCheckpointInFlight {
+            // A stop can arrive while opening a scratch store or moving the game.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
+                self?.restoreAutoSaveAfterReplay(atlas)
+            }
+            return
+        }
+        let restored: (Error?) -> Void = { [weak self] error in
+            guard let self else { return }
+            self.pathPlaybackFinishing = false
+            if let error {
+                // Keep capture paused and let Stop replay retry the reopen.
+                self.pathRecordingIssue = "Could not reopen Auto Save. Press K to retry. " + error.localizedDescription
+                return
+            }
+            self.pathReplayAtlas = nil
+            self.replayAtlasIsolated.withLock { $0 = false }
+            self.isPathCheckpointPending = false
+            self.isPathPlaybackActive = false
+            self.pathRecordingStartedAt = nil
+            self.setPlaybackPreparationCapturePaused(false)
+        }
+        guard atlasPipeline.activeAutoSaveRootURL != atlas.autoSave else {
+            restored(nil)
+            return
+        }
+        performAtlasManagement(replacingActiveWorld: true, forPathPlayback: true, { [self] in
+            sampleQueue.sync {}
+            visionQueue.sync {}
+            hackerPresentationQueue.sync {}
+            hackerAtlasQueue.sync {}
+            return try atlasPipeline.switchWorld(to: atlas.autoSave, createIfMissing: false)
+        }, completion: restored)
     }
 
     private func setPlaybackPreparationCapturePaused(_ paused: Bool) {
@@ -2565,6 +2654,7 @@ final class LiveCaptureModel: NSObject, ObservableObject, @unchecked Sendable {
 
     private func waitForFreshGroundBeforePathPlayback(
         _ path: RecordedInputPath,
+        atlas: PathReplayAtlas,
         iteration: Int,
         deadline: TimeInterval,
         consecutiveReadyChecks: Int,
@@ -2573,6 +2663,7 @@ final class LiveCaptureModel: NSObject, ObservableObject, @unchecked Sendable {
     ) {
         // This method and its state run only on visionQueue. Main-thread
         // playback identity is rechecked before any visible transition.
+        guard replayAtlasIsolated.withLock({ $0 }) else { return }
         let tracking = pathPlaybackGroundReadiness
         let observationReady = tracking.poseVerified
             && tracking.hasConfirmedGround
@@ -2587,9 +2678,10 @@ final class LiveCaptureModel: NSObject, ObservableObject, @unchecked Sendable {
         if readyChecks >= Self.pathPlaybackRequiredReadyChecks {
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.isPathPlaybackActive,
-                      self.pathPlaybackIteration == iteration else { return }
+                      self.pathReplayAtlas?.directory == atlas.directory,
+                      !self.pathPlaybackFinishing else { return }
                 if !finalEpoch {
-                    self.resetAtlasAfterPlaybackSettle(path, iteration: iteration)
+                    self.resetAtlasAfterPlaybackSettle(path, atlas: atlas, iteration: iteration)
                     return
                 }
                 self.isPathCheckpointPending = false
@@ -2608,7 +2700,8 @@ final class LiveCaptureModel: NSObject, ObservableObject, @unchecked Sendable {
         guard ProcessInfo.processInfo.systemUptime < deadline else {
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.isPathPlaybackActive,
-                      self.pathPlaybackIteration == iteration else { return }
+                      self.pathReplayAtlas?.directory == atlas.directory,
+                      !self.pathPlaybackFinishing else { return }
                 self.abortPathPlayback(
                     "Saved start pose or fresh atlas ground tracking did not initialize"
                 )
@@ -2619,7 +2712,7 @@ final class LiveCaptureModel: NSObject, ObservableObject, @unchecked Sendable {
             deadline: .now() + Self.pathPlaybackReadinessPollSeconds
         ) { [weak self] in
             self?.waitForFreshGroundBeforePathPlayback(
-                path,
+                path, atlas: atlas,
                 iteration: iteration,
                 deadline: deadline,
                 consecutiveReadyChecks: readyChecks,
@@ -2635,20 +2728,23 @@ final class LiveCaptureModel: NSObject, ObservableObject, @unchecked Sendable {
     /// game again. The final epoch therefore starts at zero on the stable image.
     private func resetAtlasAfterPlaybackSettle(
         _ path: RecordedInputPath,
+        atlas: PathReplayAtlas,
         iteration: Int
     ) {
         setPlaybackPreparationCapturePaused(true)
         performAtlasManagement(
-            replacingActiveWorld: true,
-            { [self] in try self.purgeActiveAtlas() },
+            replacingActiveWorld: true, forPathPlayback: true,
+            { [self] in
+                sampleQueue.sync {}
+                visionQueue.sync {}
+                return try atlasPipeline.switchWorld(to: atlas.run, createIfMissing: true)
+            },
             completion: { [weak self] resetError in
                 guard let self, self.isPathPlaybackActive,
-                      self.pathPlaybackIteration == iteration else { return }
-                guard resetError == nil else {
-                    self.setPlaybackPreparationCapturePaused(false)
-                    self.abortPathPlayback(
-                        "Stable-start atlas reset failed: \(resetError!.localizedDescription)"
-                    )
+                      self.pathReplayAtlas?.directory == atlas.directory,
+                      !self.pathPlaybackFinishing else { return }
+                if let resetError {
+                    self.abortPathPlayback("Replay Atlas setup failed after settling: " + resetError.localizedDescription)
                     return
                 }
                 self.inputPathLog.notice(
@@ -2656,7 +2752,8 @@ final class LiveCaptureModel: NSObject, ObservableObject, @unchecked Sendable {
                 )
                 self.visionQueue.async { [weak self] in
                     guard let self, self.isPathPlaybackActive,
-                          self.pathPlaybackIteration == iteration else { return }
+                          self.pathReplayAtlas?.directory == atlas.directory,
+                      !self.pathPlaybackFinishing else { return }
                     // Both resets were queued before this barrier. Do not admit
                     // a capture until room-local motion is also back at origin.
                     self.sampleQueue.sync {}
@@ -2664,7 +2761,7 @@ final class LiveCaptureModel: NSObject, ObservableObject, @unchecked Sendable {
                     let finalEpochStartedAt = ProcessInfo.processInfo.systemUptime
                     self.setPlaybackPreparationCapturePaused(false)
                     self.waitForFreshGroundBeforePathPlayback(
-                        path,
+                        path, atlas: atlas,
                         iteration: iteration,
                         deadline: finalEpochStartedAt
                             + Self.pathPlaybackReadinessTimeoutSeconds,
@@ -2730,12 +2827,7 @@ final class LiveCaptureModel: NSObject, ObservableObject, @unchecked Sendable {
         guard accepted else {
             inputPathRecorder.cancel()
             isPathRecording = false
-            isPathPlaybackActive = false
-            pathPlaybackIteration = nil
             pathRecordingStartedAt = nil
-            pathRecordingIssue = "Path playback rejected by controls"
-            playbackDivergenceMonitor.stop()
-            restoreRenderFrameMarkerPolicy()
             return false
         }
         inputPathLog.notice(
@@ -2745,25 +2837,16 @@ final class LiveCaptureModel: NSObject, ObservableObject, @unchecked Sendable {
     }
 
     private func finishPathPlayback(completed: Bool) {
-        guard isPathPlaybackActive else { return }
+        guard let atlas = pathReplayAtlas, !pathPlaybackFinishing else { return }
         playbackDivergenceMonitor.stop()
-        restoreRenderFrameMarkerPolicy()
         guard completed else {
-            isPathPlaybackActive = false
-            pathPlaybackIteration = nil
-            pathRecordingIssue = pathPlaybackAbortIssue ?? "Path playback interrupted"
-            pathPlaybackAbortIssue = nil
-            stopPathRecording()
+            endPathPlayback(issue: pathPlaybackAbortIssue ?? "Path playback interrupted")
             return
         }
-        pathPlaybackAbortIssue = nil
-        // Keep recording briefly after final input so camera settling and the
-        // terminal tracking result become part of this one-way run.
+        // Keep terminal tracking evidence in the replay world during the tail.
         DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
-            guard let self, self.isPathPlaybackActive else { return }
-            self.isPathPlaybackActive = false
-            self.pathPlaybackIteration = nil
-            self.stopPathRecording()
+            guard let self, self.pathReplayAtlas?.directory == atlas.directory else { return }
+            self.endPathPlayback(issue: nil)
         }
     }
 
@@ -3439,7 +3522,9 @@ final class LiveCaptureModel: NSObject, ObservableObject, @unchecked Sendable {
            let prepared {
             // Atlas composition always receives the clean capture. Detection
             // boxes and icons belong only to Hacker's current live preview.
-            enqueueHackerAtlas(prepared, generation: ticket.epoch)
+            if !replayAtlasIsolated.withLock({ $0 }) {
+                enqueueHackerAtlas(prepared, generation: ticket.epoch)
+            }
             var liveImage = prepared.liveImage
             if objectDetectionEnabled {
                 let generation = ticket.item.capture.captureGeneration
@@ -3505,7 +3590,7 @@ final class LiveCaptureModel: NSObject, ObservableObject, @unchecked Sendable {
         _ ticket: LatestFramePump<HackerPreparedFrame>.Ticket
     ) {
         let output = isHackerGenerationCurrent(ticket.epoch) && !profileAtlasGate.withLock({ $0 })
-            ? hackerAtlasPipeline.process(ticket.item) : nil
+            && !replayAtlasIsolated.withLock({ $0 }) ? hackerAtlasPipeline.process(ticket.item) : nil
         let completion = hackerAtlasPump.complete(ticket)
         if completion.shouldAcceptResult,
            isHackerGenerationCurrent(ticket.epoch),
@@ -4278,7 +4363,7 @@ extension LiveCaptureModel: SCStreamOutput, SCStreamDelegate {
             freshGameplay: hudStencil?.establishesGameplay == true && recognizedGameStatus?.context.isGameplay == true,
             frameTimestamp: timestamp, capturedAt: capturedAt,
             availableAt: ProcessInfo.processInfo.systemUptime, generation: captureGeneration)
-        if !visualReplayMode, !profileLaunchPending {
+        if !visualReplayMode, !profileLaunchPending, !replayAtlasIsolated.withLock({ $0 }) {
             if let launch = profileLaunchDetector.observe(menuInput) {
                 profileLaunchPending = true
                 DispatchQueue.main.async { [weak self] in self?.switchToProfileAtlas(launch) }
@@ -6208,6 +6293,7 @@ extension LiveCaptureModel: SCStreamOutput, SCStreamDelegate {
                   await self.invalidateCaptureAttempt(stoppedStreamID) else { return }
             await MainActor.run {
                 guard self.stream === stoppedStream else { return }
+                self.cancelPathPlayback()
                 self.stream = nil
                 self.capturedGameProcessID = nil
                 self.isCapturing = false

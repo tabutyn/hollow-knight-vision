@@ -237,7 +237,10 @@ python3 test-analyze-input-paths.py
   --low-resolution-report /tmp/low-resolution-report.json
 ```
 
-Use `HKV_LIVE_WORLD_ROOT` with an absolute scratch directory for replay tests.
+Live input replay stores its settling and measured Atlases under `replay-atlases-v1`
+beside the active Auto Save. Press **K** to stop replay. Vision reopens your Auto Save
+when replay finishes, stops or fails. Set `HKV_LIVE_WORLD_ROOT` to an absolute scratch
+directory when the whole Vision session needs its own storage.
 Frame truth is diagnostic only. The independent Hacker atlas and manual ground
 labels never supply poses or edges to Gameplay tracking.
 

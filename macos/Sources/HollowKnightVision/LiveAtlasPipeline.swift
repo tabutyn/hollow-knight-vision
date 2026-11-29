@@ -191,7 +191,7 @@ final class LiveAtlasPipeline {
     private var lastGroundTraceTimestamp: Double?
     private let composer: LiveTiledAtlas
     private let sourceProviderBox: LiveWorldSourceProviderBox
-    private let activeWorldRootURL: URL?
+    private var activeWorldRootURL: URL? // stateLock
     private let atlasQueue: DispatchQueue
     private let integrationPump = LatestFramePump<AtlasIntegrationRequest>()
     private let recoveryPump = LatestFramePump<RecoveryRequest>()
@@ -304,7 +304,7 @@ final class LiveAtlasPipeline {
             pixelPolicy: .newestOpaque
         )
         self.sourceProviderBox = sourceProviderBox
-        activeWorldRootURL = worldRootURL?.standardizedFileURL
+        activeWorldRootURL = loadedSession?.rootURL ?? worldRootURL?.standardizedFileURL.resolvingSymlinksInPath()
         atlasQueue = DispatchQueue(
             label: "com.ballroller.hollow-knight-vision.atlas-integration",
             qos: .utility,
@@ -567,6 +567,7 @@ final class LiveAtlasPipeline {
     func activeAutoSaveSummary(now: Date = Date()) -> AtlasAutoSaveSummary {
         stateLock.lock()
         let registrationCount = committedObservationCount
+        let activeWorldRootURL = self.activeWorldRootURL
         stateLock.unlock()
         let createdAt = activeWorldRootURL.flatMap { url in
             try? FileManager.default.attributesOfItem(atPath: url.path)[.creationDate] as? Date
@@ -578,7 +579,11 @@ final class LiveAtlasPipeline {
         )
     }
 
-    var activeAutoSaveRootURL: URL? { activeWorldRootURL }
+    var activeAutoSaveRootURL: URL? {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return activeWorldRootURL
+    }
 
     /// Starts a new ScreenCaptureKit timestamp epoch without disturbing the
     /// persistent world. Replacement streams may restart their presentation
@@ -707,11 +712,33 @@ final class LiveAtlasPipeline {
             throw error
         }
 
+        return activateWorldLocked(replacement, state: state, tracker: tracker, archivedPreviousWorldURL: archiveURL)
+    }
+
+    /// Swap writers without moving or copying the previous world. A failed
+    /// open leaves its store, compositor and published Atlas intact.
+    func switchWorld(to url: URL, createIfMissing: Bool) throws -> LiveAtlasLoadedState {
+        integrationTransactionLock.lock()
+        defer { integrationTransactionLock.unlock() }
+        let replacement = try LiveWorldSessionStore(rootURL: url, createIfMissing: createIfMissing)
+        let state = try replacement.load()
+        let tracker = try LiveWorldTracker(snapshot: state.snapshot)
+        return activateWorldLocked(replacement, state: state, tracker: tracker)
+    }
+
+    private func activateWorldLocked(
+        _ replacement: LiveWorldSessionStore,
+        state: LiveWorldSessionState,
+        tracker: LiveWorldTracker,
+        archivedPreviousWorldURL: URL? = nil
+    ) -> LiveAtlasLoadedState {
         let snapshot = state.snapshot
         let anchor = snapshot.anchoredObservationID.flatMap { anchorID in
             snapshot.observations.first(where: { $0.id == anchorID })?.optimizedPose
         }
         stateLock.lock()
+        activeWorldRootURL = replacement.rootURL
+        resetArchiveURL = nil
         cadence.reset()
         generation &+= 1
         let replacementGeneration = generation
@@ -774,7 +801,7 @@ final class LiveAtlasPipeline {
         stateLock.unlock()
         return LiveAtlasLoadedState(
             snapshot: snapshot, atlasTiles: layers,
-            archivedPreviousWorldURL: archiveURL
+            archivedPreviousWorldURL: archivedPreviousWorldURL
         )
     }
 
