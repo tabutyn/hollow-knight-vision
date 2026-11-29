@@ -18,7 +18,7 @@ from zipfile import BadZipFile, ZIP_STORED, ZipFile
 
 STATE = "training-transfer-v1/latest.json"
 MANIFEST = "transfer.json"
-SCHEMA = 1
+SCHEMA = 2
 BUFFER = 1024 * 1024
 MAX_MANIFEST = 32 * BUFFER
 HISTORY_LIMIT = 8
@@ -26,6 +26,11 @@ PORTABLE_MODEL = "Detector.portable"
 CHECKPOINT = "Detector.pt"
 NATIVE_MODELS = {"Detector.onnx", "Detector.mlpackage"}
 MODEL_DOCUMENTS = {"training.json", "restore-point.json"}
+LIVE_CAPTURES = "menu-stencil-live-v1/captures"
+SKILL_ACTORS = {
+    f"bot-v1/skill-actors/{domain}/{skill}.json"
+    for domain in ("gameplay", "hacker") for skill in ("traverse", "fight")
+}
 TREES = (
     "labeling-v1/examples", "training-v1/datasets", "training-v1/runs",
     "models-v1", "bot-v1/demonstrations", "bot-v1/models",
@@ -49,7 +54,9 @@ def allowed(name: str) -> bool:
         for part in parts
     ):
         return False
-    return name in FILES or any(name.startswith(tree + "/") for tree in TREES)
+    if name.startswith(LIVE_CAPTURES + "/"):
+        return len(parts) == 4 and (parts[-1] == "capture.json" or parts[-1].lower().endswith(".png"))
+    return name in FILES or name in SKILL_ACTORS or any(name.startswith(tree + "/") for tree in TREES)
 
 
 def model_scope(name: str) -> bool:
@@ -128,7 +135,16 @@ def snapshot(root: Path) -> dict[str, Path | bytes]:
         if location.is_dir():
             for child in sorted(location.iterdir()):
                 visit(child, f"{name}/{child.name}")
-    for name in FILES:
+    captures = safe_location(root, LIVE_CAPTURES)
+    if captures.is_dir():
+        for directory in sorted(captures.iterdir()):
+            if directory.name.startswith("."):
+                continue
+            folder = f"{LIVE_CAPTURES}/{directory.name}"
+            if safe_location(root, folder).is_dir():
+                for item in sorted(directory.iterdir()):
+                    visit(item, f"{folder}/{item.name}")
+    for name in sorted(FILES | SKILL_ACTORS):
         visit(safe_location(root, name), name)
     validate_names(result)
     return result
@@ -244,7 +260,7 @@ def open_manifest(archive: ZipFile) -> dict:
     if len(names) != len(set(names)) or archive.getinfo(MANIFEST).file_size > MAX_MANIFEST:
         raise ValueError("Invalid bundle directory.")
     header = json.loads(archive.read(MANIFEST))
-    if header.get("schemaVersion") != SCHEMA:
+    if header.get("schemaVersion") not in (1, SCHEMA):
         raise ValueError("This training bundle requires a different version of Vision.")
     verify_record(header["snapshot"])
     if not isinstance(header["parents"], list) or len(header["parents"]) > HISTORY_LIMIT:
@@ -409,6 +425,10 @@ def import_library(root: Path, bundle: Path, platform: str) -> str:
             known = {record["id"]: record["files"] for record in history}
             base = next((parent["files"] for parent in [incoming, *header["parents"]]
                          if known.get(parent["id"]) == parent["files"]), {})
+            if header["schemaVersion"] == 1:
+                # An older exporter cannot express deletion of these files.
+                base = {name: value for name, value in base.items()
+                        if name not in SKILL_ACTORS and not name.startswith(LIVE_CAPTURES + "/")}
             apply = changes(base, local, incoming["files"])
             pending = stage_payload(archive, incoming["files"], header["modified"], apply, stage)
         merged = {name: checksum for name, checksum in local.items() if name not in apply}
