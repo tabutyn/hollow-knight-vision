@@ -54,7 +54,11 @@ struct MenuStencilLiveCaptureStore {
     }
 
     static func defaultRootURL(fileManager: FileManager = .default) -> URL {
-        LabelingExampleStore.defaultRootURL(fileManager: fileManager)
+        rootURL(forExamples: LabelingExampleStore.defaultRootURL(fileManager: fileManager))
+    }
+
+    static func rootURL(forExamples examples: URL) -> URL {
+        examples.standardizedFileURL
             .deletingLastPathComponent()
             .deletingLastPathComponent()
             .appendingPathComponent("menu-stencil-live-v1", isDirectory: true)
