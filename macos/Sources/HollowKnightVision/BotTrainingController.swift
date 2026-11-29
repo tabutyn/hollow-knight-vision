@@ -283,15 +283,9 @@ enum BotClipPathSidecar {
             let script = resources.appendingPathComponent("BotPython/train_bot_job.py")
             guard FileManager.default.fileExists(atPath: script.path) else { throw BotRuntimeError.incompatible("The bot training helper is missing. Rebuild Vision.") }
             let environment = ProcessInfo.processInfo.environment
-            var pythonCandidates = [String]()
-            if let configured = environment["HKV_BOT_PYTHON"] { pythonCandidates.append(configured) }
-            pythonCandidates.append(store.root.appendingPathComponent("training-env/bin/python").path)
-            pythonCandidates.append(resources.appendingPathComponent("bot-training-environment.txt").path)
-            let candidates = pythonCandidates.map { path -> String in
-                path.hasSuffix(".txt") ? ((try? String(contentsOfFile: path, encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "") : path
-            }
-            guard let python = candidates.first(where: { FileManager.default.isExecutableFile(atPath: $0) }) else {
-                throw BotRuntimeError.incompatible("Bot training needs its Python environment. Run macos/setup-bot-trainer.sh, then rebuild Vision.")
+            let launcher = resources.appendingPathComponent("setup-bot-trainer.sh")
+            guard FileManager.default.isExecutableFile(atPath: launcher.path) else {
+                throw BotRuntimeError.incompatible("The installed bot trainer setup is missing. Reinstall Vision.")
             }
             let id = UUID().uuidString.lowercased(), run = store.root.appendingPathComponent("training-runs/\(id)", isDirectory: true)
             try FileManager.default.createDirectory(at: run, withIntermediateDirectories: true)
@@ -300,8 +294,8 @@ enum BotClipPathSidecar {
             let log = run.appendingPathComponent("training.log")
             FileManager.default.createFile(atPath: log.path, contents: nil)
             let handle = try FileHandle(forWritingTo: log)
-            let process = Process(); process.executableURL = URL(fileURLWithPath: python)
-            process.arguments = [script.path, "--root", store.root.path, "--selection", selection.path,
+            let process = Process(); process.executableURL = launcher
+            process.arguments = ["--run", script.path, "--root", store.root.path, "--selection", selection.path,
                                  "--run-id", id, "--domain", store.domain.rawValue, "--follow-playback"]
             let baseline = try store.playbackDirectory()
             if baseline.lastPathComponent != "v1" || FileManager.default.fileExists(atPath: baseline.appendingPathComponent("manifest.json").path) {
@@ -312,7 +306,9 @@ enum BotClipPathSidecar {
             process.arguments?.append(contentsOf: ["--wall-extractor", executable.path])
             if canUpgradeObservations { process.arguments?.append("--upgrade-observations") }
             process.currentDirectoryURL = resources
-            var childEnvironment = environment; childEnvironment["PYTHONUNBUFFERED"] = "1"
+            var childEnvironment = environment
+            childEnvironment["HKV_BOT_SUPPORT"] = store.root.path
+            childEnvironment["PYTHONUNBUFFERED"] = "1"
             childEnvironment["OMP_NUM_THREADS"] = "2"; childEnvironment["MPLCONFIGDIR"] = run.appendingPathComponent("matplotlib").path
             process.environment = childEnvironment; process.standardOutput = handle; process.standardError = handle
             process.terminationHandler = { [weak self] process in
