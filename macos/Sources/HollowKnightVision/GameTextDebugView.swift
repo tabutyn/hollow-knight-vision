@@ -6,6 +6,8 @@ struct GameTextDebugView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var showingMemory = true
     @State private var selected: Int?
+    @State private var goalDraft = ""
+    @State private var goalIssue: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -28,6 +30,12 @@ struct GameTextDebugView: View {
             if showingMemory {
                 Text(reader.profile.map { "Save slot \($0.slot)" } ?? "Before save selection")
                     .font(.headline)
+                HStack {
+                    TextField("Playthrough goal", text: $goalDraft, prompt: Text(BotSkillPlan.defaultObjective))
+                        .onSubmit(saveGoal)
+                    Button("Save goal", action: saveGoal).disabled(goalDraft == reader.playthroughGoal)
+                }
+                if let goalIssue { Text(goalIssue).foregroundStyle(.orange) }
                 if reader.entries.isEmpty {
                     ContentUnavailableView("No text logged yet", systemImage: "book")
                 } else {
@@ -79,7 +87,21 @@ struct GameTextDebugView: View {
             Spacer(minLength: 0)
         }
         .padding(18)
+        .onChange(of: reader.profile, initial: true) { _, _ in
+            goalDraft = reader.playthroughGoal
+            goalIssue = nil
+        }
         .frame(minWidth: 720, idealWidth: 900, minHeight: 380, idealHeight: 520)
+    }
+
+    private func saveGoal() {
+        do {
+            try reader.setPlaythroughGoal(goalDraft)
+            goalDraft = reader.playthroughGoal
+            goalIssue = nil
+        } catch {
+            goalIssue = "Could not save the playthrough goal. " + error.localizedDescription
+        }
     }
 
     private var readingDetails: some View {

@@ -44,6 +44,57 @@ final class ThinkingMenuStateTests: XCTestCase {
         XCTAssertFalse(empty.selectionSpec.contains("elementId"))
     }
 
+    func testChangingGoalOnSameMenuPreventsAnOlderReplyFromTakingControl() async throws {
+        let image = try image(3)
+        let page = ThinkingMenuPage(stateID: "options", selected: "shared.back", elements: [
+            .init(id: "shared.back", center: .zero, label: "Back"),
+            .init(id: "shared.audio", center: CGPoint(x: 0, y: 10), label: "Audio")
+        ])
+        let reader = GameTextReader()
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let session = ThinkingModelSession(isEnabled: true)
+        session.select(.gemma) { _ in }
+        let firstSent = expectation(description: "Default decision reaches the model")
+        let newGoalDispatched = expectation(description: "Only the new goal dispatches")
+        var releaseFirst: CheckedContinuation<Void, Never>?
+        var requests = 0
+        let inspector = ThinkingInspector(directory: directory) { _, _, context in
+            requests += 1
+            if requests == 1 {
+                XCTAssertTrue(context.user.contains("choose Back"))
+                await withCheckedContinuation { continuation in
+                    releaseFirst = continuation
+                    firstSent.fulfill()
+                }
+                return #"{"menu":"select","elementId":"shared.back"}"#
+            }
+            XCTAssertTrue(context.user.contains("Open Audio settings"))
+            XCTAssertFalse(context.user.contains("Return this exact reply"))
+            XCTAssertFalse(context.user.contains("back to playing"))
+            return #"{"menu":"select","elementId":"shared.audio"}"#
+        }
+        let signals = ThinkingSignals(profile: nil, generation: 1, room: "Options", mode: "modded",
+                                      selectedMenu: page.selected, menuImage: image, menuPage: page, stateID: "options", stateVisit: 1)
+        func observe() {
+            inspector.observe(signals, reader: reader, session: session, dispatch: { output in
+                XCTAssertEqual(output.script?.request, .select("shared.audio"))
+                newGoalDispatched.fulfill()
+                return .status("Selected Audio")
+            }, snapshot: {
+                ThinkingFrame(image: image, profile: nil, generation: 1, context: "Options",
+                              mode: "modded", atlas: "", sight: nil, language: "en", readsText: false)
+            })
+        }
+        observe()
+        await fulfillment(of: [firstSent], timeout: 5)
+        try reader.setPlaythroughGoal("Open Audio settings")
+        observe()
+        releaseFirst?.resume()
+        await fulfillment(of: [newGoalDispatched], timeout: 5)
+        XCTAssertEqual(requests, 2)
+    }
+
     func testEachMenuEntryReachesModelDuringNavigationAndWaitsForMissingElements() async throws {
         let pages = [
             ThinkingMenuPage(stateID: "pause", selected: "quit", elements: [element("quit")]),

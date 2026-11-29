@@ -27,6 +27,7 @@ struct ThinkingFrame {
     var previousConfirmedElement: String?
     var controlDomain: BotDomain = .gameplay
     var reasoning = ""
+    var playthroughGoal = ""
     var signEvidence = ""
     var allowsMenuMore = true
     var event = ""
@@ -107,8 +108,9 @@ struct ThinkingSignals {
     var previousConfirmedElement: String?
     var awaitingRecognition = false
 
-    func decisionBrief(lastResult: ThinkingInspector.Output?) -> String {
-        var lines = ["Objective · " + BotSkillPlan.defaultObjective, "Current location · " + room]
+    func decisionBrief(lastResult: ThinkingInspector.Output?, playthroughGoal: String) -> String {
+        let goal = playthroughGoal.isEmpty ? BotSkillPlan.defaultObjective : playthroughGoal
+        var lines = ["Objective · " + goal, "Current location · " + room]
         if let page = menuPage {
             lines.append(page.elements.contains(where: \.canSelect)
                 ? "Choose a visible element to continue from " + page.stateID + "."
@@ -353,10 +355,12 @@ final class ThinkingInspector: ObservableObject {
     func observe(_ state: ThinkingSignals, reader: GameTextReader, session: ThinkingModelSession,
                  dispatch: @escaping (Output) async -> ThinkingHandoff?, snapshot: () -> ThinkingFrame?) {
         guard session.isEnabled, !state.awaitingRecognition else { return }
+        let goal = reader.playthroughGoal
+        let goalChanged = frame.map { $0.playthroughGoal != goal } ?? false
         let changedState = detector.changedState(state)
         let now = ProcessInfo.processInfo.systemUptime
         if changedState || now >= nextBriefUpdate {
-            let brief = state.decisionBrief(lastResult: output)
+            let brief = state.decisionBrief(lastResult: output, playthroughGoal: goal)
             if reasoning != brief { reasoning = brief }
             nextBriefUpdate = now + 5
         }
@@ -366,6 +370,7 @@ final class ThinkingInspector: ObservableObject {
         if !changedState, let menuAdvancedTo, state.selectedMenu == menuAdvancedTo, state.menuImage != nil {
             reasons.append("Menu advanced")
         }
+        if goalChanged { reasons.append("Playthrough goal changed") }
         if reasons.isEmpty { detector = next; return }
         guard var sample = snapshot() else { return }
         detector = next
@@ -377,8 +382,9 @@ final class ThinkingInspector: ObservableObject {
         }
         sample.allowsMenuMore = page.map { !browsed.contains($0.pageKey) } ?? true
         menuAdvancedTo = nil
-        sample.reasoning = state.decisionBrief(lastResult: output)
+        sample.reasoning = state.decisionBrief(lastResult: output, playthroughGoal: goal)
         if reasoning != sample.reasoning { reasoning = sample.reasoning }
+        sample.playthroughGoal = goal
         sample.event = reasons.joined(separator: " · ")
         frame = sample
         submit(sample, reader: reader, session: session, dispatch: dispatch)
@@ -426,7 +432,7 @@ final class ThinkingInspector: ObservableObject {
                 status = "Preparing context…"
                 issue = nil
                 do {
-                    guard reader.profile?.id == sample.profile else { continue }
+                    guard reader.profile?.id == sample.profile, reader.playthroughGoal == sample.playthroughGoal else { continue }
                     let menu = ThinkingPolicyContract.activeMenu(sight: sample.sight, captured: sample.capturedMenu,
                                                               recognizedGameplay: sample.capturedGameplay)
                     let memory = menu == nil ? try await reader.policyContext() : ""
@@ -443,7 +449,8 @@ final class ThinkingInspector: ObservableObject {
                     }
                     let sight = sample.sight
                     let context = ThinkingContext(evidence: evidence, image: sample.image, sight: sight, visible: lines,
-                        allowsMore: sample.allowsMenuMore, capturedMenu: sample.capturedMenu, recognizedGameplay: sample.capturedGameplay)
+                        allowsMore: sample.allowsMenuMore, capturedMenu: sample.capturedMenu, recognizedGameplay: sample.capturedGameplay,
+                        playthroughGoal: sample.playthroughGoal)
                     let prepared = Input(frame: sample, model: model, context: context, liveEvidence: live)
                     input = prepared
                     guard context.contract.hasChoices else {
@@ -452,6 +459,7 @@ final class ThinkingInspector: ObservableObject {
                     }
                     status = "Waiting for \(model.title)…"
                     try await session.waitUntilReady(for: model)
+                    guard reader.profile?.id == sample.profile, reader.playthroughGoal == sample.playthroughGoal else { continue }
                     status = "Choosing an action…"
                     let sent = SentMessage(prepared)
                     sentMessages[sent.kind] = sent
@@ -461,7 +469,9 @@ final class ThinkingInspector: ObservableObject {
                     guard session.model == model, reader.profile?.id == sample.profile else { continue }
                     var result = Output(input: prepared, reply: reply)
                     if result.validated {
-                        if frame?.id == sample.id {
+                        if reader.playthroughGoal != sample.playthroughGoal {
+                            result.handoff = "Skipped · the playthrough goal changed."
+                        } else if frame?.id == sample.id {
                             result.file = try save(result)
                             menuRunning = result.script.map { $0.request != .wait } ?? false
                             let handoff = await dispatch(result)

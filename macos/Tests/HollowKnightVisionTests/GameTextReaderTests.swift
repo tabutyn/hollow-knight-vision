@@ -4,6 +4,32 @@ import ImageIO
 
 final class GameTextReaderTests: XCTestCase {
     @MainActor
+    func testPlaythroughGoalIsScopedToTheSaveAndReadsTheWindowsDocument() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let first = SaveProfileAtlas(slot: 1), second = SaveProfileAtlas(slot: 2)
+        let goals = root.appendingPathComponent("Goals", isDirectory: true)
+        try FileManager.default.createDirectory(at: goals, withIntermediateDirectories: true)
+        try Data(#""Open Audio settings""#.utf8).write(to: goals.appendingPathComponent(first.id.uuidString + ".json"))
+
+        let reader = GameTextReader(directory: root)
+        reader.selectProfile(first)
+        XCTAssertEqual(reader.playthroughGoal, "Open Audio settings")
+        try reader.setPlaythroughGoal(" Find the next bench ")
+        reader.selectProfile(second)
+        XCTAssertTrue(reader.playthroughGoal.isEmpty)
+        try reader.setPlaythroughGoal("Read the tablet")
+        reader.selectProfile(first)
+        XCTAssertEqual(reader.playthroughGoal, "Find the next bench")
+        try reader.setPlaythroughGoal("  ")
+        let reopened = GameTextReader(directory: root)
+        reopened.selectProfile(first)
+        XCTAssertTrue(reopened.playthroughGoal.isEmpty)
+        reopened.selectProfile(second)
+        XCTAssertEqual(reopened.playthroughGoal, "Read the tablet")
+    }
+
+    @MainActor
     func testTitleFragmentsStayInRawScanAndOutOfNotebookAndPolicy() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }

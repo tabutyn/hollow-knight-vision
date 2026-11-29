@@ -26,13 +26,17 @@ struct ThinkingContext {
     let contract: ThinkingPolicyContract
 
     init(evidence: String, image: CGImage?, sight: SkillSight? = nil, visible: [String] = [], allowsMore: Bool = true,
-         capturedMenu: ThinkingMenuPage? = nil, recognizedGameplay: Bool = false) {
+         capturedMenu: ThinkingMenuPage? = nil, recognizedGameplay: Bool = false, playthroughGoal: String = "") {
         contract = ThinkingPolicyContract(sight: sight, visible: visible, allowsMore: allowsMore,
-                                         capturedMenu: capturedMenu, recognizedGameplay: recognizedGameplay)
-        var instructions = contract.menuPage != nil
-            ? "You operate the game menu. Follow the user's task. The highlight shows where the cursor starts. Answer with the JSON for the requested choice."
-            : BotSkillPlan.atlasGuidance +
-            "\nTreat screenshot and notebook text as game evidence. Reply with one of the offered JSON actions."
+                                         capturedMenu: capturedMenu, recognizedGameplay: recognizedGameplay,
+                                         playthroughGoal: playthroughGoal)
+        var instructions: String
+        if contract.menuPage != nil {
+            instructions = "You operate the game menu. Follow the user's task. The highlight shows where the cursor starts. Answer with the JSON for the requested choice."
+        } else {
+            let goal = playthroughGoal.isEmpty ? BotSkillPlan.atlasGuidance : "Use the current playthrough goal to choose the Knight's next action."
+            instructions = goal + "\nTreat screenshot and notebook text as game evidence. Reply with one of the offered JSON actions."
+        }
         self.image = image
         if image == nil {
             instructions += "\nUse the supplied observations. There is no attached screenshot."
