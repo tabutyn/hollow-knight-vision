@@ -279,6 +279,15 @@ public sealed class LabelingModelVersionStore(string rootDirectory)
             return artifacts.FirstOrDefault(artifact => artifact.ClassIdentifier == SharedObjectModel) is { } shared ? [shared] : artifacts;
         }
     }
+    internal IReadOnlySet<string>? RegisteredTrainingClasses(string classIdentifier, string versionDirectory,
+        Guid sourceRun, string? modelFilename)
+    {
+        var point = RestorePoints(classIdentifier).FirstOrDefault(item => item.SourceRunIdentifier == sourceRun
+            && item.Version.DisplayName.Equals(versionDirectory, StringComparison.OrdinalIgnoreCase)
+            && item.ModelFilename.Equals(modelFilename, StringComparison.OrdinalIgnoreCase));
+        return point is null ? null : TrainedClasses(point);
+    }
+
     private IReadOnlySet<string> TrainedClasses(LabelingModelRestorePoint point)
     {
         if (point.TrainedClassIdentifiers is { } recorded) return LabelingTrainingEvidence.Canonical(recorded);

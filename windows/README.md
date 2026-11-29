@@ -939,6 +939,10 @@ The host reads `training.json`, converts BGRA to the trainer's RGB NCHW tensor,
 and applies the same 3x3 local-maximum filter, 0.05 confidence floor, per-class
 nonmaximum suppression, and detection limits as training review.
 
+Both commands list the trained classes and report whether inference ran. A
+model with no evidence of positive training labels returns exit code 1. A
+successful inference can return an empty detections list.
+
 Pass `-BaseCheckpoint C:\path\to\Detector.pt` for an incremental run. The
 wrapper forces `--device cpu` and hides CUDA devices. The WPF Model workspace
 drives the same validator and trainer.

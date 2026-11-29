@@ -43,6 +43,7 @@ internal sealed record GymRuntimeInfo(string VisionSource, string Receiver, stri
     private static DetectorInputs ReadDetectorInputs(string directory, LabelingActiveModelArtifact? artifact = null,
         IReadOnlyDictionary<string, string?>? calibrationOverrides = null, bool useActorCalibrations = true)
     {
+        directory = OnnxObjectDetector.ResolveRunDirectory(directory);
         var path = Path.Combine(directory, "training.json");
         using var manifest = JsonDocument.Parse(File.ReadAllText(path));
         var model = manifest.RootElement.GetProperty("modelFilename").GetString();

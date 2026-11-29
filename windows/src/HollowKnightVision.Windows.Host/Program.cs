@@ -545,16 +545,19 @@ internal static class Program
                 var inferenceStopwatch = Stopwatch.StartNew();
                 var detections = detector.Detect(blank);
                 inferenceStopwatch.Stop();
+                var inferenceRan = detector.TrainedClassIdentifiers.Count > 0;
                 PrintJson(new
                 {
-                    ok = true,
+                    ok = inferenceRan,
                     mode = "model-probe",
                     model = detector.ModelPath,
                     classIdentifiers = detector.ClassIdentifiers,
+                    trainedClassIdentifiers = detector.TrainedClassIdentifiers.Order(StringComparer.Ordinal),
+                    inferenceRan,
                     elapsedMilliseconds = inferenceStopwatch.Elapsed.TotalMilliseconds,
                     detections
                 });
-                return 0;
+                return inferenceRan ? 0 : 1;
             }
 
             if (options.LabelingCommand is not null)
@@ -712,16 +715,19 @@ internal static class Program
                 var inferenceStopwatch = Stopwatch.StartNew();
                 var detections = detector.Detect(inferenceFrame);
                 inferenceStopwatch.Stop();
+                var inferenceRan = detector.TrainedClassIdentifiers.Count > 0;
                 PrintJson(new
                 {
-                    ok = true,
+                    ok = inferenceRan,
                     mode = "infer-once",
                     model = detector.ModelPath,
                     classIdentifiers = detector.ClassIdentifiers,
+                    trainedClassIdentifiers = detector.TrainedClassIdentifiers.Order(StringComparer.Ordinal),
+                    inferenceRan,
                     elapsedMilliseconds = inferenceStopwatch.Elapsed.TotalMilliseconds,
                     detections
                 });
-                return 0;
+                return inferenceRan ? 0 : 1;
             }
 
             var capture = new GdiWindowCapture();

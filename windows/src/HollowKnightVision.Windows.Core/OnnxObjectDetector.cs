@@ -203,7 +203,7 @@ public sealed class OnnxObjectDetector : IDisposable
         IReadOnlyDictionary<string, string?>? calibrationOverrides = null)
     {
         if (string.IsNullOrWhiteSpace(runDirectory)) throw new ArgumentException("Run directory is required.", nameof(runDirectory));
-        RunDirectory = Path.GetFullPath(runDirectory);
+        RunDirectory = ResolveRunDirectory(runDirectory);
         ModelVersion = modelVersion;
         var manifestPath = Path.Combine(RunDirectory, "training.json");
         using var manifest = JsonDocument.Parse(File.ReadAllBytes(manifestPath));
@@ -251,6 +251,19 @@ public sealed class OnnxObjectDetector : IDisposable
     public IReadOnlyList<string> ClassIdentifiers { get; }
     public IReadOnlySet<string> TrainedClassIdentifiers { get; }
 
+    // Preserve every component below the library when opening a training run or
+    // restore point directly. Older models may need their sibling training data.
+    public static string ResolveRunDirectory(string runDirectory)
+    {
+        var run = new DirectoryInfo(runDirectory);
+        var parent = run.Parent;
+        if (parent?.Parent is not { } store || store.Parent is not { } support) return run.FullName;
+        var trainingRun = store.Name.Equals("training-v1", StringComparison.OrdinalIgnoreCase)
+            && parent.Name.Equals("runs", StringComparison.OrdinalIgnoreCase);
+        if (!trainingRun && !store.Name.Equals("models-v1", StringComparison.OrdinalIgnoreCase)) return run.FullName;
+        return Path.Combine(LabelingModelLifecycle.ResolveSupportRoot(support.FullName), store.Name, parent.Name, run.Name);
+    }
+
     internal bool HasActorCalibration(string identifier) => calibration?.HasActor(identifier) == true;
 
     public static string[] ActorCalibrationFingerprints(string runDirectory, JsonElement manifest,
@@ -272,11 +285,24 @@ public sealed class OnnxObjectDetector : IDisposable
             .Select(value => value!)
             .ToArray();
         if (declared.Length == 0) throw new InvalidDataException("Training manifest has no classes.");
-        var parent = Directory.GetParent(runDirectory);
-        var trainingRoot = parent?.Name == "runs" ? parent.Parent?.FullName : null;
+        var run = new DirectoryInfo(runDirectory);
+        var parent = run.Parent;
+        var trainingRoot = string.Equals(parent?.Name, "runs", StringComparison.OrdinalIgnoreCase) ? parent?.Parent?.FullName : null;
         var trained = trainedClassIdentifiers ?? LabelingTrainingEvidence.FromManifest(manifest, trainingRoot)
-            ?? LabelingTrainingEvidence.Canonical([]);
+            ?? RegisteredClasses() ?? LabelingTrainingEvidence.Canonical([]);
         return (declared, LabelingTrainingEvidence.Canonical(declared).Where(trained.Contains).ToHashSet(StringComparer.Ordinal));
+
+        IReadOnlySet<string>? RegisteredClasses()
+        {
+            if (parent?.Parent is not { } models || !models.Name.Equals("models-v1", StringComparison.OrdinalIgnoreCase))
+                return null;
+            var source = SourceRun(manifest, null);
+            if (source == Guid.Empty) return null;
+            var identifier = manifest.TryGetProperty("classIdentifier", out var id) ? id.GetString() : parent.Name;
+            if (!string.Equals(identifier, parent.Name, StringComparison.OrdinalIgnoreCase)) return null;
+            return new LabelingModelVersionStore(models.FullName).RegisteredTrainingClasses(identifier!, run.Name,
+                source, manifest.GetProperty("modelFilename").GetString());
+        }
     }
 
     public IReadOnlyList<ObjectDetection> Detect(BgraFrame source, bool raw = false)
