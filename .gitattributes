@@ -1,2 +1,3 @@
 models/**/*.onnx binary
+macos/Sources/HollowKnightVision/Resources/traverse-batch-202.json text eol=lf
 THIRD_PARTY_LICENSES/** binary
