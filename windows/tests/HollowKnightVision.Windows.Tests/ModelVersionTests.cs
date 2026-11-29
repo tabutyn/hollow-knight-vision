@@ -297,7 +297,7 @@ internal static class ModelVersionTests
         File.WriteAllText(Path.Combine(validation, "annotations.json"), """
             [{"annotations":[{"label":"world.sign","coordinates":{"width":8,"height":12}}]}]
             """);
-        var store = fixture.Store;
+        var store = new LabelingModelVersionStore(Path.Combine(fixture.Root, "models-v1"));
         store.SynchronizeCandidates([outOfDate, current]);
         var promotedLegacy = store.Promote(outOfDate);
         Check(store.ActiveModelArtifacts().Single().TrainedClassIdentifiers!.SetEquals([knight]));
@@ -325,6 +325,13 @@ internal static class ModelVersionTests
             { TrainedClassIdentifiers = [enemy] }, Json));
         var reloaded = new LabelingModelVersionStore(store.RootDirectory);
         Check(reloaded.ActiveModelArtifacts().Single().TrainedClassIdentifiers!.SetEquals([enemy]));
+        IReadOnlySet<string> DirectSelection(LabelingTrainingRunSummary summary) =>
+            OnnxObjectDetector.ReadClasses(promotedDirectory, JsonSerializer.SerializeToElement(summary, Json)).Trained;
+        Check(DirectSelection(outOfDate.Summary).SetEquals([enemy]));
+        Check(DirectSelection(outOfDate.Summary with { Id = Guid.NewGuid() }).Count == 0);
+        Check(DirectSelection(outOfDate.Summary with { ModelFilename = "different.onnx" }).Count == 0);
+        Check(DirectSelection(outOfDate.Summary with { ClassIdentifier = "another-object" }).Count == 0);
+        Check(DirectSelection(outOfDate.Summary with { TrainedClassIdentifiers = [] }).Count == 0);
         File.Delete(Path.Combine(originalRun, "training.json"));
         Check(reloaded.ActiveModelArtifacts().Single().TrainedClassIdentifiers!.Count == 0);
 
@@ -335,6 +342,7 @@ internal static class ModelVersionTests
             [{"annotations":[{"label":"game.playable-knight","coordinates":{"width":6,"height":8}}]}]
             """);
         Check(reloaded.ActiveModelArtifacts().Single().TrainedClassIdentifiers!.SetEquals([knight]));
+        Check(DirectSelection(outOfDate.Summary).SetEquals([knight]));
         File.WriteAllText(Path.Combine(promotedDirectory, "training.json"), JsonSerializer.Serialize(outOfDate.Summary with
             { TrainedClassIdentifiers = [] }, Json));
         Check(reloaded.ActiveModelArtifacts().Single().TrainedClassIdentifiers!.Count == 0);
