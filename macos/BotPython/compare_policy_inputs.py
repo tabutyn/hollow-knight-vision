@@ -12,6 +12,7 @@ from stable_baselines3 import PPO
 
 from bot_policy_inputs import policy_columns
 from bot_projected_ppo import warm_start
+from bot_training_device import add_device_argument, training_device
 from bot_training_ipc import exclusive_file_lock
 from export_bot_policy import export_policy, write_parity_fixture
 from hacker_gym import HackerGym
@@ -46,8 +47,8 @@ def episode(env, model, seed):
     raise RuntimeError("Room evaluation exceeded the Gym step limit")
 
 
-def train_branch(folder, source, env, columns, manifest, seed, steps):
-    model = warm_start(source, env, columns, seed)
+def train_branch(folder, source, env, columns, manifest, seed, steps, device):
+    model = warm_start(source, env, columns, seed, device)
     env.deadline = time.monotonic() + 1800
     model.learn(total_timesteps=steps)
     env.close()
@@ -107,14 +108,16 @@ def compare(args):
             source = PPO.load(parent, device="cpu")
             if args.steps <= 0 or args.steps % source.n_steps:
                 raise ValueError(f"Choose a positive multiple of the PPO rollout length ({source.n_steps})")
+            selected = training_device(args.device, source.policy, batch_size=source.batch_size, rollout=True,
+                                       n_epochs=source.n_epochs)
             args.output.mkdir(parents=True, exist_ok=False)
             report = dict(domain=domain, round=state["round"], learner=state["learner"], champion=champion.name,
                           sha256=initial, schema=schema, inputColumns=columns, trainingSeed=args.seed,
-                          stepsPerBranch=args.steps, evaluationSeeds=args.eval_seeds, models={}, trials=[])
+                          stepsPerBranch=args.steps, trainingDevice=selected, evaluationSeeds=args.eval_seeds, models={}, trials=[])
             write_json(report_path, report)
             for role, view in (("full", None), ("compact", columns)):
                 verify_files()
-                digest = train_branch(args.output / role, source, env, view, manifest, args.seed, args.steps)
+                digest = train_branch(args.output / role, source, env, view, manifest, args.seed, args.steps, selected["effective"])
                 verify_files()
                 report["models"][role] = digest
                 write_json(report_path, report)
@@ -176,6 +179,7 @@ def main(argv=None):
     parser.add_argument("--steps", type=int, default=512)
     parser.add_argument("--seed", type=int, default=100071)
     parser.add_argument("--eval-seeds", nargs="+", type=int, default=[23112301, 23112302, 23112303])
+    add_device_argument(parser)
     args = parser.parse_args(argv)
     if len(set(args.eval_seeds)) != len(args.eval_seeds) or args.seed in args.eval_seeds:
         parser.error("Training and evaluation require distinct seeds")

@@ -10,6 +10,8 @@ import numpy as np
 from stable_baselines3 import PPO
 from stable_baselines3.common.env_util import make_vec_env
 
+from bot_training_device import add_device_argument, training_device
+
 
 class AtlasCorridor(gym.Env):
     """One camera sees ten 64-pixel cells across. Only first coverage earns credit."""
@@ -115,18 +117,26 @@ def evaluate(model, seed=60000, baseline=None):
                 grewAtlas=sum(e.gained > 0 for e in envs))
 
 
-def train(output, steps=262144, seed=53):
+def train(output, steps=262144, seed=53, device=None):
     import torch
     torch.set_num_threads(1)
     output.mkdir(parents=True, exist_ok=False)
     env = make_vec_env(AtlasCorridor, n_envs=16, seed=seed)
-    model = PPO('MlpPolicy', env, policy_kwargs={'net_arch': dict(pi=[32, 32], vf=[32, 32])},
+
+    def build_model(on_device):
+        return PPO('MlpPolicy', env, policy_kwargs={'net_arch': dict(pi=[32, 32], vf=[32, 32])},
                 seed=seed, n_steps=128, n_epochs=6, batch_size=256, learning_rate=0.001,
-                ent_coef=0.013, gamma=0.98, device='cpu')
+                ent_coef=0.013, gamma=0.98, device=on_device)
+
+    model = build_model("cpu")
+    selected = training_device(device, model.policy, batch_size=model.batch_size, rollout=True,
+                               n_envs=env.num_envs, n_epochs=model.n_epochs)
+    if selected["effective"] != "cpu":
+        model = build_model(selected["effective"])
     initial = evaluate(model)
     model.learn(steps)
     model.save(output/'atlas-model.zip')
-    result = dict(algorithm='Stable-Baselines3 PPO', seed=seed, environmentSteps=model.num_timesteps,
+    result = dict(algorithm='Stable-Baselines3 PPO', seed=seed, trainingDevice=selected, environmentSteps=model.num_timesteps,
                   initial=initial, heldOut=evaluate(model), reward=dict(newCell=1, lostMask=-32,
                   sameAreaAfterTwoSecondsPerDecision=-0.12),
                   checkpointSHA256=hashlib.sha256((output/'atlas-model.zip').read_bytes()).hexdigest())
@@ -174,5 +184,6 @@ def export_atlas(directory, report):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('output', type=Path)
+    add_device_argument(parser)
     args = parser.parse_args()
-    train(args.output)
+    train(args.output, device=args.device)

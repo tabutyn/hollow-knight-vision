@@ -10,6 +10,7 @@ import platform
 
 from hkv_bot_dataset import (ACTION_SIZES, FEATURE_COUNT, FEATURE_NAMES, HISTORY_LENGTH, SCHEMA_VERSION,
                              ENEMY_START, HELD_ATTACK_COST, demonstration_controls)
+from bot_training_device import add_device_argument, training_device
 from bot_action_history import sequential_inputs
 from bot_policy_continuation import load_parent, retain_gym_actions
 
@@ -129,7 +130,7 @@ def fit_start_weights(model, x, y, training, validation, max_change=None):
 
 
 def train(dataset_path, output, *, epochs=20, batch_size=128, seed=42, name=None, validation_session_ids=None,
-          action_history_dropout=0.5, recovery_session=None, parent=None, gym_states=None, gym_routes=None):
+          action_history_dropout=0.5, recovery_session=None, parent=None, gym_states=None, gym_routes=None, device=None):
     import copy
     import gymnasium as gym
     import numpy as np
@@ -237,17 +238,26 @@ def train(dataset_path, output, *, epochs=20, batch_size=128, seed=42, name=None
 
     torch.set_num_threads(2)
     torch.manual_seed(seed)
-    parent_manifest = {}
+    def build_model(on_device):
+        if parent is not None:
+            return load_parent(parent, ObservationSpec(), device=on_device)
+        model = PPO("MlpPolicy", ObservationSpec(), seed=seed, device=on_device, learning_rate=3e-4,
+                    n_steps=128, batch_size=64, policy_kwargs={"net_arch": {"pi": [128, 128], "vf": [128, 128]}})
+        return model, {}
+
+    model, parent_manifest = build_model("cpu")
+    evaluation = model.policy
+    device_report = training_device(device, evaluation, batch_size=batch_size, rollout=False)
+    device = device_report["effective"]
+    if device != "cpu":
+        model, parent_manifest = build_model(device)
     retention = {}
     if parent is not None:
-        model, parent_manifest = load_parent(parent, ObservationSpec())
         reference = copy.deepcopy(model.policy).requires_grad_(False).eval()
         # Use a separate optimizer for imitation. Preserve PPO's critic and optimizer archive.
         optimizer = torch.optim.Adam([*model.policy.mlp_extractor.policy_net.parameters(),
                                       *model.policy.action_net.parameters()], lr=3e-5)
     else:
-        model = PPO("MlpPolicy", ObservationSpec(), seed=seed, device="cpu", learning_rate=3e-4,
-                    n_steps=128, batch_size=64, policy_kwargs={"net_arch": {"pi": [128, 128], "vf": [128, 128]}})
         optimizer = model.policy.optimizer
     gym_inputs = torch.as_tensor(gym_states) if gym_states is not None else torch.empty((0, observations.shape[1]))
     routes = torch.as_tensor(gym_routes) if gym_routes is not None else gym_inputs[:0]
@@ -312,14 +322,16 @@ def train(dataset_path, output, *, epochs=20, batch_size=128, seed=42, name=None
                 offset = rng.uniform(-0.015, 0.015, (len(context), 1, 2)).astype(np.float32)
                 context[:, :, 13:15] += seen * torch.from_numpy(offset * scale[13:15])
                 batch[at_contact] = context
+            batch = batch.to(device)
             distribution = model.policy.get_distribution(batch.reshape(-1, FEATURE_COUNT * HISTORY_LENGTH))
-            weights = torch.from_numpy(outcome_weights[indices])
-            losses = demonstration_loss(distribution, y[indices], continued[indices], batch[:, -1, 12])
+            weights = torch.from_numpy(outcome_weights[indices]).to(device)
+            losses = demonstration_loss(distribution, y[indices].to(device), continued[indices].to(device), batch[:, -1, 12])
             loss = (losses * weights).sum() / weights.sum()
             if parent is not None:
                 anchor = x[indices]
                 if len(anchors):
                     anchor = torch.cat((anchor, anchors[rng.integers(len(anchors), size=len(indices))]))
+                anchor = anchor.to(device)
                 prior = reference.get_distribution(anchor).distribution
                 updated = model.policy.get_distribution(anchor).distribution
                 loss += 4 * sum(torch.distributions.kl_divergence(a, b).mean() for a, b in zip(prior, updated))
@@ -327,20 +339,22 @@ def train(dataset_path, output, *, epochs=20, batch_size=128, seed=42, name=None
             loss.backward()
             torch.nn.utils.clip_grad_norm_(model.policy.parameters(), 0.5)
             optimizer.step()
-        model.policy.set_training_mode(False)
+        if evaluation is not model.policy:
+            evaluation.load_state_dict(model.policy.state_dict())
+        evaluation.set_training_mode(False)
         with torch.no_grad():
             losses, exact, heads = [], 0, np.zeros(4, dtype=np.int64)
             for offset in range(0, len(validation_indices), batch_size):
                 indices = validation_indices[offset:offset + batch_size]
-                distribution = model.policy.get_distribution(x[indices])
+                distribution = evaluation.get_distribution(x[indices])
                 losses.extend((-distribution.log_prob(y[indices])).tolist())
                 prediction = distribution.get_actions(deterministic=True)
                 matches = (prediction == y[indices]).cpu().numpy()
                 exact += int(matches.all(axis=1).sum())
                 heads += matches.sum(axis=0)
             validation_loss = float(np.mean(losses))
-            feedback = sequential_inputs(model, observations[validation_indices], sessions[validation_indices], segments[validation_indices])
-            feedback_distribution = model.policy.get_distribution(torch.as_tensor(feedback))
+            feedback = sequential_inputs(evaluation, observations[validation_indices], sessions[validation_indices], segments[validation_indices])
+            feedback_distribution = evaluation.get_distribution(torch.as_tensor(feedback))
             feedback_losses = -feedback_distribution.log_prob(y[validation_indices])
             feedback_loss = float(feedback_losses.mean())
             predicted = feedback_distribution.get_actions(deterministic=True)
@@ -373,7 +387,7 @@ def train(dataset_path, output, *, epochs=20, batch_size=128, seed=42, name=None
                 selection_loss = selection_loss / len(ACTION_SIZES) + float(np.mean(contact_losses))
         if len(validation_starts):
             with torch.no_grad():
-                start_policy = model.policy.get_distribution(cold_start_inputs(x[validation_starts]))
+                start_policy = evaluation.get_distribution(cold_start_inputs(x[validation_starts]))
                 start_loss = float(-start_policy.log_prob(y[validation_starts]).mean())
                 start_buttons = start_policy.get_actions(deterministic=True)
                 expected_starts = y[validation_starts]
@@ -393,8 +407,8 @@ def train(dataset_path, output, *, epochs=20, batch_size=128, seed=42, name=None
         if len(contact_traces):
             # Check whether a checkpoint can actually reproduce the rare recorded
             # presses with its own controls fed back. Score each contact clip once.
-            trace_inputs = sequential_inputs(model, observations[contact_traces], sessions[contact_traces], segments[contact_traces])
-            buttons = model.predict(trace_inputs, deterministic=True)[0][:, 3]
+            trace_inputs = sequential_inputs(evaluation, observations[contact_traces], sessions[contact_traces], segments[contact_traces])
+            buttons = evaluation.predict(trace_inputs, deterministic=True)[0][:, 3]
             press = (buttons == 1) & (trace_inputs[:, -FEATURE_COUNT + 12] == 0)
             expert = actions[contact_traces, 3]
             expert_press = (expert == 1) & (observations[contact_traces, -FEATURE_COUNT + 12] == 0)
@@ -410,9 +424,9 @@ def train(dataset_path, output, *, epochs=20, batch_size=128, seed=42, name=None
             selection_loss += 1 - (metric["validation_start_balanced_agreement"] + feedback_exact
                                    + metric["validation_exact_action_accuracy"]) / 3
         if recovery_session:
-            focused = sequential_inputs(model, observations[recovery_indices], sessions[recovery_indices], segments[recovery_indices])
+            focused = sequential_inputs(evaluation, observations[recovery_indices], sessions[recovery_indices], segments[recovery_indices])
             with torch.no_grad():
-                distribution = model.policy.get_distribution(torch.as_tensor(focused))
+                distribution = evaluation.get_distribution(torch.as_tensor(focused))
                 recovery_loss = float(-distribution.log_prob(y[recovery_indices]).mean())
             metric["recovery_training_feedback_nll"] = recovery_loss
             selection_loss = (selection_loss + recovery_loss) / 2
@@ -425,7 +439,7 @@ def train(dataset_path, output, *, epochs=20, batch_size=128, seed=42, name=None
     best = PPO.load(output / "model.zip", device="cpu")
     start_fit = fit_start_weights(best, x, y, training_starts, validation_starts, max_change=.025 if parent else None)
     if parent is not None:
-        retention = retain_gym_actions(best, reference, gym_inputs, routes)
+        retention = retain_gym_actions(best, reference.cpu(), gym_inputs, routes)
     with torch.no_grad():
         feedback = sequential_inputs(best, observations[validation_indices], sessions[validation_indices],
                                      segments[validation_indices])
@@ -447,6 +461,7 @@ def train(dataset_path, output, *, epochs=20, batch_size=128, seed=42, name=None
                           "kills": int(enemy_outcomes[train_indices, 1].sum())},
         "outcomeWeightedTrainingExamples": int((outcome_weights[train_indices] != 1).sum()), "criticTrained": bool(parent_manifest.get("schemaVersion") == SCHEMA_VERSION and (parent_manifest.get("criticTrained") or parent_manifest.get("gymEvidence", {}).get("method") == "ppo")),
         "name": name or output.name,
+        "trainingDevice": device_report,
         "algorithm": "Stable-Baselines3 PPO", "stableBaselines3Version": stable_baselines3.__version__,
         "pythonVersion": platform.python_version(), "featureNames": FEATURE_NAMES,
         "historyLength": HISTORY_LENGTH, "actionSizes": ACTION_SIZES,
@@ -494,5 +509,6 @@ if __name__ == "__main__":
     parser.add_argument("--epochs", type=int, default=20)
     parser.add_argument("--batch-size", type=int, default=128)
     parser.add_argument("--seed", type=int, default=42)
+    add_device_argument(parser)
     args = parser.parse_args()
-    train(args.dataset, args.output, epochs=args.epochs, batch_size=args.batch_size, seed=args.seed)
+    train(args.dataset, args.output, epochs=args.epochs, batch_size=args.batch_size, seed=args.seed, device=args.device)

@@ -10,6 +10,8 @@ import numpy as np
 from stable_baselines3 import PPO
 from stable_baselines3.common.env_util import make_vec_env
 
+from bot_training_device import add_device_argument, training_device
+
 
 class PitEnvironment(gym.Env):
     """One decision per 100 ms. Success requires standing on a lip outside the pit."""
@@ -118,20 +120,28 @@ def evaluate(model, seed, episodes):
                 meanDecisionsToLand=float(np.mean(lengths)) if lengths else None, seed=seed)
 
 
-def train(output, steps, seed):
+def train(output, steps, seed, device=None):
     import torch
     torch.set_num_threads(1)
     output.mkdir(parents=True, exist_ok=False)
     env = make_vec_env(PitEnvironment, n_envs=16, seed=seed)
-    model = PPO('MlpPolicy', env, policy_kwargs={'net_arch':dict(pi=[32,32], vf=[32,32])},
+
+    def build_model(on_device):
+        return PPO('MlpPolicy', env, policy_kwargs={'net_arch':dict(pi=[32,32], vf=[32,32])},
                 seed=seed, n_steps=128, batch_size=256, n_epochs=6, gamma=0.97,
-                ent_coef=0.007, learning_rate=0.001, device='cpu')
+                ent_coef=0.007, learning_rate=0.001, device=on_device)
+
+    model = build_model("cpu")
+    selected = training_device(device, model.policy, batch_size=model.batch_size, rollout=True,
+                               n_envs=env.num_envs, n_epochs=model.n_epochs)
+    if selected["effective"] != "cpu":
+        model = build_model(selected["effective"])
     before = evaluate(model, 81000, 512)
     model.learn(total_timesteps=steps)
     model.save(output/'pit-model.zip')
     after = evaluate(model, 81000, 512)
     checkpoint_hash = hashlib.sha256((output/'pit-model.zip').read_bytes()).hexdigest()
-    report = dict(algorithm='Stable-Baselines3 PPO', seed=seed, environmentSteps=model.num_timesteps,
+    report = dict(algorithm='Stable-Baselines3 PPO', seed=seed, trainingDevice=selected, environmentSteps=model.num_timesteps,
                   initial=before, heldOut=after, checkpointSHA256=checkpoint_hash)
     (output/'pit-training.json').write_text(json.dumps(report,indent=2)+'\n')
     print(json.dumps(report),flush=True)
@@ -177,5 +187,6 @@ if __name__ == '__main__':
     parser.add_argument('output', type=Path)
     parser.add_argument('--steps', type=int, default=180224)
     parser.add_argument('--seed', type=int, default=47)
+    add_device_argument(parser)
     args = parser.parse_args()
-    train(args.output, args.steps, args.seed)
+    train(args.output, args.steps, args.seed, device=args.device)
