@@ -406,7 +406,6 @@ internal static class Program
                 if (!int.TryParse(gymVersion, out var version))
                     throw new InvalidDataException("Expected the checkpoint observation version and ground labels path.");
                 var actorPath = Environment.GetEnvironmentVariable("HKV_GYM_EVALUATION_ACTOR");
-                if (actorPath == "bundled") actorPath = Path.Combine(AppContext.BaseDirectory, "traverse-batch-202.json");
                 var seedText = Environment.GetEnvironmentVariable("HKV_GYM_EVALUATION_SEED");
                 if (!ulong.TryParse(seedText ?? "0", out var actorSeed)) throw new InvalidDataException("Invalid Traverse seed.");
                 HackerGymObservationEncoder.Run(version, gymLabels, Console.In, standardOutput ?? Console.Out,

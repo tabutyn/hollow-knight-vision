@@ -296,11 +296,19 @@ internal static class HackerGymObservationTests
             int[] expected = [2,1,1,0,1,0,1,0,1];
             var biases = sizes.SelectMany((n,i) => Enumerable.Range(0,n).Select(j => j == expected[i] ? 2f : -2f)).ToArray();
             var width = names.Count * BotRecordingContract.HistoryLength;
-            var actor = Path.Combine(root.FullName,"actor.json");
+            File.WriteAllBytes(Path.Combine(root.FullName, "model.zip"), [1, 2, 3]);
+            static string Digest(byte[] bytes) => Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes)).ToLowerInvariant();
+            var sourceHash = Digest([1, 2, 3]);
+            var actor = Path.Combine(root.FullName, "runtime-policy.json");
             File.WriteAllText(actor, JsonSerializer.Serialize(new { schemaVersion = 1, observationSchemaVersion = 17,
-                featureNames = names, historyLength = 4, actionSizes = sizes, sourceCheckpointSHA256 = new string('a',64),
+                featureNames = names, historyLength = 4, actionSizes = sizes, sourceCheckpointSHA256 = sourceHash,
                 traverseInputFrame = "frontierRelative", layers = new[] { new { inputSize = width, outputSize = 20,
                     weights = new float[width * 20], biases, activation = "linear" } } }));
+            File.WriteAllText(Path.Combine(root.FullName, "runtime-manifest.json"), JsonSerializer.Serialize(new
+            {
+                schemaVersion = 1, policyFile = "runtime-policy.json",
+                policySHA256 = Digest(File.ReadAllBytes(actor)), sourceCheckpointSHA256 = sourceHash
+            }));
             var sample = Frame(0,0,640,360);
             var requests = Enumerable.Range(1,3).Select(target => JsonSerializer.Serialize(new { sample,
                 previous = new int[9], ticks = 0, health = 5, target }, Json));
@@ -321,7 +329,7 @@ internal static class HackerGymObservationTests
             using var normal = new StringWriter();
             HackerGymObservationEncoder.Run(17, Path.Combine(root.FullName, "labels.json"),
                 new StringReader(string.Join('\n', Request(sample, 0, 1), Request(settled, 6, 1), Request(settled, 6, 0))),
-                normal, links, directional: true, actor: BotTraverseActor.Load(actor, 720000));
+                normal, links, directional: true, actor: BotTraverseActor.Load(root.FullName, 720000));
             var measured = normal.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries)
                 .Select(line => JsonSerializer.Deserialize<JsonElement>(line)).ToArray();
             if (measured[0].GetProperty("input").GetBytesFromBase64().Length != width * sizeof(float)

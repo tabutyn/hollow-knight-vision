@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using System.Text.Json.Serialization;
 
 namespace HollowKnightVision.Windows.Core;
@@ -24,9 +25,17 @@ public sealed class BotTraverseActor
 
     public static BotTraverseActor Load(string path, ulong seed)
     {
-        var data = BotNativePolicy.ReadBounded(path, 16 * 1024 * 1024);
+        string? checkpointHash = null;
+        var bundled = path == "bundled";
+        if (bundled) path = Path.Combine(AppContext.BaseDirectory, "traverse-batch-202.json");
+        var data = Directory.Exists(path) ? BotNativePolicy.ReadVerifiedExport(path, out checkpointHash)
+            : BotNativePolicy.ReadBounded(path, 16 * 1024 * 1024);
+        if (bundled && !Convert.ToHexString(SHA256.HashData(data)).Equals(
+            "a1faf409d952c267207cb92b8eba078d79136da0bca1ee3429dc55b776445285", StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("Bundled Traverse batch 202 failed verification.");
         var export = BotNativePolicy.Decode<Export>(data);
-        if (export.SchemaVersion != 1 || export.ObservationSchemaVersion is not (14 or 17)
+        if (checkpointHash is not null && export.SourceHash != checkpointHash
+            || export.SchemaVersion != 1 || export.ObservationSchemaVersion is not (14 or 17)
             || BotPolicyContract.Names(export.ObservationSchemaVersion) is not { } names
             || export.FeatureNames is null || !export.FeatureNames.SequenceEqual(names)
             || export.HistoryLength != BotRecordingContract.HistoryLength || export.ActionSizes is null
