@@ -336,6 +336,7 @@ final class GameTextReader: ObservableObject {
     }
     @Published private(set) var profile: SaveProfileAtlas?
     @Published private(set) var loggedText = [String]()
+    @Published private(set) var playthroughGoal = ""
     var transcript: String { entries.map(\.reading.displayText).joined(separator: "\n\n") }
 
     private let directory: URL
@@ -364,6 +365,29 @@ final class GameTextReader: ObservableObject {
         skillReading = nil
         scan = nil
         issue = nil
+        playthroughGoal = ""
+        if let url = goalURL, FileManager.default.fileExists(atPath: url.path) {
+            do { playthroughGoal = Self.normalizedGoal(try JSONDecoder().decode(String.self, from: Data(contentsOf: url))) }
+            catch { issue = "Could not open the playthrough goal. " + error.localizedDescription }
+        }
+    }
+
+    private var goalURL: URL? {
+        profile.map { directory.appendingPathComponent("Goals", isDirectory: true).appendingPathComponent($0.id.uuidString + ".json") }
+    }
+
+    private static func normalizedGoal(_ value: String) -> String {
+        String(value.trimmingCharacters(in: .whitespacesAndNewlines).prefix(400))
+    }
+
+    func setPlaythroughGoal(_ value: String) throws {
+        let goal = Self.normalizedGoal(value)
+        guard goal != playthroughGoal else { return }
+        if let url = goalURL {
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try JSONEncoder().encode(goal).write(to: url, options: .atomic)
+        }
+        playthroughGoal = goal
     }
 
     private func refresh(_ source: GameTextNotebook) async throws {

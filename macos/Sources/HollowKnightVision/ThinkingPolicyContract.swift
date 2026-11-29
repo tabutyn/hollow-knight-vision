@@ -18,6 +18,7 @@ struct ThinkingPolicyContract {
     private let options: [Option]
     let menuPage: ThinkingMenuPage?
     private let allowsMore: Bool
+    private let playthroughGoal: String
 
     static let policySchemaText = schemaResource("thinking-policy")
     static let menuSchemaText = schemaResource("thinking-menu")
@@ -75,9 +76,10 @@ struct ThinkingPolicyContract {
     }
 
     init(sight: SkillSight?, visible: [String], allowsMore: Bool = true, capturedMenu: ThinkingMenuPage? = nil,
-         recognizedGameplay: Bool = false) {
+         recognizedGameplay: Bool = false, playthroughGoal: String = "") {
         menuPage = Self.activeMenu(sight: sight, captured: capturedMenu, recognizedGameplay: recognizedGameplay)
         self.allowsMore = allowsMore
+        self.playthroughGoal = playthroughGoal
         decisionID = Self.serial.withLock { $0 += 1; return $0 }
         var offered: [Option] = []
         func add(_ wire: String, _ params: [String: Any], _ skill: BotSkill, _ control: SkillControl,
@@ -174,12 +176,17 @@ struct ThinkingPolicyContract {
             default: navigation = ("Choose the option that leads toward gameplay and exploration.", nil)
             }
             let entries = page.elements.filter(\.canSelect)
-            var lines = ["Menu: " + menu, navigation.task]
+            var lines = ["Menu: " + menu]
+            if playthroughGoal.isEmpty {
+                lines.append(navigation.task)
+            } else {
+                lines += ["Playthrough goal — " + playthroughGoal, "Choose the visible option that advances this goal."]
+            }
             if !evidence.isEmpty { lines.append(evidence) }
             func marker(_ entry: ThinkingMenuPage.Element) -> String {
                 entry.id == page.selected ? " [highlighted]" : ""
             }
-            let recommended = entries.first { $0.id == navigation.target }
+            let recommended = playthroughGoal.isEmpty ? entries.first { $0.id == navigation.target } : nil
             let others = entries.filter { $0.id != recommended?.id }
             if !others.isEmpty {
                 lines.append(recommended == nil
@@ -200,7 +207,8 @@ struct ThinkingPolicyContract {
             return lines.joined(separator: "\n")
         }
 
-        var lines = ["Map new ground. Choose your next action from the captured gameplay frame.",
+        let task = playthroughGoal.isEmpty ? "Map new ground." : "Playthrough goal — " + playthroughGoal
+        var lines = [task + " Choose your next action from the captured gameplay frame.",
                      "Reply with the JSON on one line below."]
         lines += options.map { "• " + $0.instruction + " — " + Self.json($0.selection) }
         if !evidence.isEmpty { lines.append("\n" + evidence) }
