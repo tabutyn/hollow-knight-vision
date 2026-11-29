@@ -8,6 +8,7 @@ struct VisualProductionReplayReport: Codable {
     let frames: Int
     let archiveFrameCount: Int
     let selectedFrameCount: Int
+    let skippedBeforeVision: Int
     let missingFrameIndices: [Int]
     let archiveComplete: Bool
     let frameSchedule: VisualProductionReplay.FrameSchedule
@@ -54,6 +55,7 @@ enum VisualProductionReplay {
         let available: [VisualReplayFrame]
         let missingIndices: [Int]
         let selectedCount: Int
+        var skippedBeforeVision: Int { selectedCount - missingIndices.count - available.count }
     }
 
     static func selectFrames(_ frames: [VisualReplayFrame], limit: Int?, allowIncomplete: Bool,
@@ -220,7 +222,8 @@ enum VisualProductionReplay {
         let worldDigest = SHA256.hash(data: snapshotData).map { String(format: "%02x", $0) }.joined()
         let report = VisualProductionReplayReport(schemaVersion: 3, sourcePathID: reader.manifest.pathID,
             frames: frames.count, archiveFrameCount: reader.manifest.frames.count,
-            selectedFrameCount: selection.selectedCount, missingFrameIndices: selection.missingIndices,
+            selectedFrameCount: selection.selectedCount, skippedBeforeVision: selection.skippedBeforeVision,
+            missingFrameIndices: selection.missingIndices,
             archiveComplete: reader.manifest.summary.complete, frameSchedule: schedule,
             maskInputs: frames.filter { inputByFrame[FrameKey($0.captureGeneration, $0.captureTimestamp)] != nil }.count,
             elapsedSeconds: elapsed,
