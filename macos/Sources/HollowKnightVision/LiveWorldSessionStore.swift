@@ -44,8 +44,8 @@ final class LiveWorldSessionStore {
     /// A production-only convenience. Tests and callers that need isolation
     /// should always pass an explicit root URL to `init(rootURL:)`.
     static func defaultRootURL(fileManager: FileManager = .default) -> URL {
-        // Live replay resets its active atlas. An explicit absolute override
-        // lets automated trials own a disposable world without touching saves.
+        // An explicit absolute override lets automated trials own their entire
+        // live-world directory independently of the installed app's Auto Save.
         if let path = ProcessInfo.processInfo.environment["HKV_LIVE_WORLD_ROOT"],
            path.hasPrefix("/"), path != "/" {
             return URL(fileURLWithPath: path, isDirectory: true)

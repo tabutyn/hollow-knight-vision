@@ -8,6 +8,54 @@ final class LiveAtlasPipelineTests: XCTestCase {
         case append
     }
 
+    func testReplayWorldsKeepTheLiveWorldAndItsSourceFilesInPlace() throws {
+        let root = temporaryWorldRoot()
+        defer { removeTemporaryWorldRoot(root) }
+        let files = FileManager.default
+        let context = CIContext(options: [.useSoftwareRenderer: true])
+        let autoSave = root.appendingPathComponent("active", isDirectory: true)
+        let settling = root.appendingPathComponent("replay/settling", isDirectory: true)
+        let run = root.appendingPathComponent("replay/run", isDirectory: true)
+        let pipeline = LiveAtlasPipeline(context: context, runsIntegrationSynchronously: true, worldRootURL: autoSave)
+
+        func append(_ color: CIColor, at timestamp: Double) throws {
+            let frame = try image(color: color, extent: CGRect(x: 0, y: 0, width: 320, height: 180), context: context)
+            XCTAssertTrue(pipeline.submitAtlasObservation(frame: frame,
+                regions: SceneRegions(knight: .zero, health: .zero, geo: .zero, mana: .zero),
+                cameraPosition: .zero, solveWidth: 640, timestamp: timestamp, observationPoseTimestamp: timestamp,
+                hasGameplaySignal: true, groundAnchoredPose: true))
+            XCTAssertTrue(pipeline.hasCommittedWorldEvidence)
+        }
+
+        try append(.red, at: 1)
+        let profile = SaveProfileAtlas(slot: 1)
+        try profile.write(to: autoSave)
+        let original = pipeline.currentWorldSnapshot()
+        let originalManifest = try Data(contentsOf: autoSave.appendingPathComponent("manifest.json"))
+        let originalSnapshot = try Data(contentsOf: autoSave.appendingPathComponent("scene.snapshot"))
+        let topology = autoSave.appendingPathComponent("visual-rooms.json")
+        try Data("owned room topology".utf8).write(to: topology)
+        let topologyBefore = try Data(contentsOf: topology)
+
+        XCTAssertTrue(try pipeline.switchWorld(to: settling, createIfMissing: true).snapshot.observations.isEmpty)
+        try append(.green, at: 2)
+        XCTAssertTrue(try pipeline.switchWorld(to: run, createIfMissing: true).snapshot.observations.isEmpty)
+        try append(.blue, at: 3)
+        XCTAssertThrowsError(try pipeline.switchWorld(to: root.appendingPathComponent("missing"), createIfMissing: false))
+        XCTAssertEqual(pipeline.activeAutoSaveRootURL?.path, run.path)
+        XCTAssertEqual(pipeline.currentWorldSnapshot().observations.count, 1)
+
+        let restored = try pipeline.switchWorld(to: autoSave, createIfMissing: false)
+        XCTAssertEqual(restored.snapshot, original)
+        XCTAssertFalse(restored.atlasTiles.isEmpty)
+        XCTAssertEqual(pipeline.activeAutoSaveSummary().profile, profile)
+        XCTAssertEqual(try Data(contentsOf: autoSave.appendingPathComponent("manifest.json")), originalManifest)
+        XCTAssertEqual(try Data(contentsOf: autoSave.appendingPathComponent("scene.snapshot")), originalSnapshot)
+        XCTAssertEqual(try Data(contentsOf: topology), topologyBefore)
+        XCTAssertTrue(files.fileExists(atPath: settling.appendingPathComponent("scene.snapshot").path))
+        XCTAssertTrue(files.fileExists(atPath: run.appendingPathComponent("scene.snapshot").path))
+    }
+
     func testSweptKnightMaskCannotBecomeContactEvidenceAndMeasuredBoundsScaleToSolvePixels() throws {
         let root = temporaryWorldRoot()
         defer { removeTemporaryWorldRoot(root) }

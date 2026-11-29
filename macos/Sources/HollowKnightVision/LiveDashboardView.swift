@@ -2081,20 +2081,20 @@ struct DashboardView: View {
             }
         }
         .keyboardShortcut("k", modifiers: [])
-        .accessibilityLabel(model.isPathRecording ? "Stop replay and learning recording" : "Record replay and bot learning")
+        .accessibilityLabel(model.isPathPlaybackActive ? "Stop replay"
+            : (model.isPathRecording ? "Stop recording" : "Record replay and bot learning"))
         .accessibilityIdentifier("unified-recording-control")
         .disabled(
-            model.isPathPlaybackActive
-                || model.isPathCheckpointPending
-                || (!model.isPathRecording
-                    && (!model.canStartPathRecording || labelingTrainer.isRunning || botTrainer.isRunning))
+            !model.isPathPlaybackActive && (model.isPathCheckpointPending || (!model.isPathRecording
+                && (!model.canStartPathRecording || labelingTrainer.isRunning || botTrainer.isRunning)))
         )
         .tint(
             model.isPathPlaybackActive ? .purple
                 : (model.isPathRecording ? .red : .accentColor)
         )
-        .help(model.canUseHacker ? "K records one replay and both Hacker and Gameplay training clips."
-              : "K records a replay and a Gameplay training clip.")
+        .help(model.isPathPlaybackActive ? "K stops the replay and reopens Auto Save."
+            : (model.canUseHacker ? "K records one replay and both Hacker and Gameplay training clips."
+                : "K records a replay and a Gameplay training clip."))
         .contextMenu {
             Button("Show last replay recording") {
                 if let url = model.lastRecordedPathURL { NSWorkspace.shared.activateFileViewerSelecting([url]) }
