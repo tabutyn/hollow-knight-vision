@@ -1049,3 +1049,24 @@ examples before running the Windows tests. The audit verifies Brightness,
 Clear Save, Select Profile, and Video against their English references.
 
 Hacker is offered only for recognized gameplay with mod telemetry. Ops controls live in Settings and require recognized gameplay plus the player-ops capability. Clicking outside Settings closes it; arrow keys continue forwarding to the modded game. Dragging in Current camera mode switches to Free Fly while ordinary clicks retain game input.
+
+## Waypoint practice
+
+The Windows Host accepts the shared Hacker Gym protocol. A request to
+`--hacker-gym-observations 17 LABELS` can include a saved `waypoint` with
+`id`, `number`, `scene`, and `world: [x, floorY]`. Set
+`HKV_ATLAS_PATH_CONNECTIONS` to the matching path connections. Set
+`HKV_GYM_TRAVERSE_FRAME=1` and `HKV_GYM_EVALUATION_ACTOR` to the frozen
+actor JSON to request its nine physical button heads. The optional
+`HKV_GYM_EVALUATION_SEED` seeds the actor's stall recovery.
+
+For a frozen numbered route, run
+`HollowKnightVision.Windows.Host.exe --waypoint-gym LABELS CONNECTIONS WAYPOINTS ACTOR SEED`.
+Send one JSON line per decision with the receiver `sample`, `ticks`,
+`health`, nine `previous` heads, and a numbered `target`. An acting reply
+contains the next nine heads. A worker can request `waypointArrival` from
+the game receiver during a held action. Its first living grounded contact
+is returned as `contact`, including the physics tick and Manhattan distance
+in calibrated pixels. The endpoint distance is reported separately.
+After an arrival, send the same settled frame with the next target and
+neutral previous controls to continue that episode.

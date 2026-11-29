@@ -8,6 +8,7 @@ public sealed class BotObservationHistory
     private const int TerrainOffset = 16;
     private readonly int version;
     private readonly int width;
+    private (BotBlockadePose Pose, double Time)? lastCamera;
     private readonly List<double[]> frames = [];
     private (long Generation, int Room, double AvailableAt)? last;
 
@@ -21,6 +22,7 @@ public sealed class BotObservationHistory
     {
         frames.Clear();
         last = null;
+        lastCamera = null;
     }
 
     public float[]? Append(BotCaptureObservation row, BotPolicyAction previousAction, double now, bool allowMaskedKnight = false)
@@ -112,11 +114,28 @@ public sealed class BotObservationHistory
 
         var marks = BotPolicyGeometry.Markings(terrain, values[0], values[1], version);
         values.AddRange(marks);
-        if (version >= BotPolicyContract.GroundContactVersion) values.Add(row.Grounded is true ? 1 : row.Grounded is false ? -1 : 0);
+        if (version is BotPolicyContract.GroundContactVersion or BotPolicyContract.LandingVersion)
+            values.Add(row.Grounded is true ? 1 : row.Grounded is false ? -1 : 0);
         if (version == BotPolicyContract.LandingVersion)
         {
             ReadOnlySpan<double> old = frames.Count == 0 ? [] : frames[^1].AsSpan(width - BotPolicyGeometry.LandingCount);
             values.AddRange(BotPolicyGeometry.Landing(marks, values[3], row.Grounded, old));
+        }
+        if (version == BotPolicyContract.CameraVelocityVersion)
+        {
+            var old = lastCamera;
+            lastCamera = row.BlockadePose is { IsValid: true } pose ? (pose, row.CaptureTimestamp) : null;
+            double vx = 0, vy = 0;
+            if (continuous && old is { } before && lastCamera is { } current && before.Pose.Space == current.Pose.Space
+                && Math.Abs(current.Pose.Width / before.Pose.Width - 1) < .01
+                && current.Time - before.Time is > 0 and <= BotRecordingContract.MaximumCaptureAge)
+            {
+                var span = current.Pose.Width * (current.Time - before.Time);
+                vx = Math.Clamp((current.Pose.X - before.Pose.X) / span, -4, 4);
+                vy = Math.Clamp((current.Pose.Y - before.Pose.Y) / span, -4, 4);
+            }
+            values.Add(vx);
+            values.Add(vy);
         }
         return values;
     }

@@ -295,6 +295,7 @@ public sealed record ReceiverGroundTruthSample(
     [property: JsonPropertyName("controlledFrameID")] Guid? ControlledFrameId = null)
 {
     public ReceiverActorTelemetry? Actors { get; init; }
+    public GymWaypointReceipt? WaypointArrival { get; init; }
     public BotBlueHealthOutcomes? BlueHealthOutcomes { get; init; }
     public bool? AtlasGameplayActive { get; init; }
 

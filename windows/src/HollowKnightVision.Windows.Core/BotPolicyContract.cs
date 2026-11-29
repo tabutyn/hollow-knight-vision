@@ -6,6 +6,7 @@ public static class BotPolicyContract
     public const int CurrentVersion = 14;
     public const int GroundContactVersion = 15;
     public const int LandingVersion = 16;
+    public const int CameraVelocityVersion = 17;
     private static readonly IReadOnlyDictionary<int, IReadOnlyList<string>> Schemas = Build();
 
     public static IReadOnlyList<string>? Names(int version) => Schemas.GetValueOrDefault(version);
@@ -38,6 +39,7 @@ public static class BotPolicyContract
         Add(CurrentVersion, retained.Concat(Markings(16)));
         Append(GroundContactVersion, "knight_ground_contact");
         Append(LandingVersion, "landing_present", "landing_left", "landing_right", "landing_clearance", "landing_dx", "landing_dy");
+        Add(CameraVelocityVersion, schemas[CurrentVersion].Concat(["camera_vx", "camera_vy"]));
         return schemas;
 
         void Add(int version, IEnumerable<string> names) => schemas[version] = Array.AsReadOnly(names.ToArray());

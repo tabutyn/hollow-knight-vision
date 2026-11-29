@@ -1,11 +1,19 @@
 namespace HollowKnightVision.Windows.Core;
 
 /// <summary>An Atlas objective stored in room world coordinates so it survives changes in projection.</summary>
-public sealed record BotAtlasObjective(string Scene, AtlasPoint WorldPosition)
+public sealed record BotAtlasObjective(string Scene, AtlasPoint WorldPosition, bool SavedFloor = false)
 {
-    public AtlasPathPoint? Project(string scene, AtlasPoint scale, AtlasPlatformGraph graph) =>
-        Scene == scene && AtlasPathPoint.TryQuantize(WorldPosition.X * scale.X, WorldPosition.Y * scale.Y, out var point)
-            && graph.NearestStroke(point, graph.KnightHeight) is { } stroke ? stroke.Closest(point) : null;
+    public AtlasPathPoint? Project(string scene, AtlasPoint scale, AtlasPlatformGraph graph)
+    {
+        if (Scene != scene || !AtlasPathPoint.TryQuantize(WorldPosition.X * scale.X, WorldPosition.Y * scale.Y, out var point))
+            return null;
+        if (SavedFloor)
+        {
+            var walk = point with { Y = point.Y + graph.KnightHeight };
+            return graph.NearestStroke(walk, 1, walkOnly: true)?.Closest(walk);
+        }
+        return graph.NearestStroke(point, graph.KnightHeight)?.Closest(point);
+    }
 }
 
 /// <summary>Uses measured receiver frames to decorate observations within one Hacker visit.</summary>
@@ -22,6 +30,7 @@ public sealed class BotHackerVisit(GroundTruthLineDocument labels, AtlasPathLink
     private long generation = -1;
 
     public bool ObjectiveReachable { get; private set; }
+    public bool HasWaypointFloor { get; private set; }
     public IReadOnlyList<ThinkingRoute> ThinkingRoutes { get; private set; } = [];
     public (string Chart, AtlasPathPoint Feet, int ArrivalRadius)? ThinkingPosition { get; private set; }
 
@@ -96,6 +105,7 @@ public sealed class BotHackerVisit(GroundTruthLineDocument labels, AtlasPathLink
         HackerAtlasRoom? registeredRoom)
     {
         ObjectiveReachable = false;
+        HasWaypointFloor = false;
         ThinkingRoutes = [];
         ThinkingPosition = null;
         if (size.Width > 8192 || size.Height > 8192
@@ -145,6 +155,7 @@ public sealed class BotHackerVisit(GroundTruthLineDocument labels, AtlasPathLink
         if (includeThinkingRoutes) ThinkingPosition = (room.Calibration.Room, feet, Math.Max(3, graph.KnightWidth / 2));
         var automatic = automaticObjective && objective is null && !fixedWorldGoal.HasValue;
         var goal = automatic ? null : objective is null ? graph.UpperRightObjective : objective.Project(camera.SceneName, scale, graph);
+        HasWaypointFloor = objective?.SavedFloor == true && goal.HasValue;
         if (fixedWorldGoal is { } fixedGoal)
         {
             if (camera.SceneName != "Tutorial_01"
@@ -171,7 +182,7 @@ public sealed class BotHackerVisit(GroundTruthLineDocument labels, AtlasPathLink
         if (room.Exploration is { } exploration)
         {
             var routes = new List<ThinkingRoute>(2);
-            if (!automatic && exploration.Follow(graph, feet, sample.Grounded, measured: true,
+            if (!automatic && objective?.SavedFloor != true && exploration.Follow(graph, feet, sample.Grounded, measured: true,
                 admitted: (a, b) => AtlasPathRouting.AllowsRegisteredSegment(graph, a, b, (int)BotAtlasFrontiers.CellSize, Known),
                 walked: []) is { } frontier)
                 routes.Add(ThinkingRoute.FromPath(room.Calibration.Room, frontier, graph.KnightHeight, size.Width, true));
@@ -213,6 +224,7 @@ public sealed class BotHackerVisit(GroundTruthLineDocument labels, AtlasPathLink
     public void Interrupt()
     {
         ObjectiveReachable = false;
+        HasWaypointFloor = false;
         ThinkingRoutes = [];
         ThinkingPosition = null;
         previous = null;

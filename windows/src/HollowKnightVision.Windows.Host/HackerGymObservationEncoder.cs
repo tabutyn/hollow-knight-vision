@@ -13,22 +13,39 @@ public static class HackerGymObservationEncoder
         DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull
     };
 
-    private sealed record Request(ReceiverGroundTruthSample Sample, int[] Previous, int Health, int Ticks);
+    private sealed record Request(ReceiverGroundTruthSample Sample, int[] Previous, int Health, int Ticks, GymSavedWaypoint? Waypoint);
     private sealed record Reply(IReadOnlyList<string> Issues, bool PathReachable,
         string? Input = null, double? PathProgress = null, double? PathAlignment = null);
 
     public static void Run(int version, string labelsPath, TextReader input, TextWriter output,
-        string? connectionsPath = null, AtlasPoint? fixedObjective = null)
+        string? connectionsPath = null, AtlasPoint? fixedObjective = null, bool directional = false,
+        string inputFrame = "routeRelative", BotTraverseActor? actor = null, bool frontiers = false)
     {
         if (BotPolicyContract.Names(version) is null)
             throw new InvalidDataException("Unknown bot observation schema.");
-        var route = new GymHackerRoute(labelsPath, connectionsPath, fixedObjective);
+        GymHackerRoute? route = null;
+        GymWaypointEpisode? traverse = null;
         var history = new BotObservationHistory(version);
         var lastTicks = -1;
         Guid? episode = null;
         while (input.ReadLine() is { } line)
         {
             var request = Read<Request>(line);
+            if (directional || actor is not null || request.Waypoint is not null || traverse is not null)
+            {
+                if (fixedObjective is not null && request.Waypoint is not null)
+                    throw new InvalidDataException("A Gym episode accepts a single Atlas objective.");
+                if (traverse is null && episode.HasValue && (request.Sample?.SessionId != episode || request.Ticks < lastTicks))
+                    throw new InvalidDataException("Invalid waypoint handoff from the current Gym episode.");
+                traverse ??= new(version, labelsPath, connectionsPath, fixedObjective, actor, directional, inputFrame, frontiers);
+                var r = traverse.Observe(request.Sample, request.Ticks, request.Health, request.Previous, request.Waypoint, encodeAtArrival: true);
+                Write(output, new { r.Issues, r.PathReachable, r.PathProgress, r.PathAlignment, input = Encode(r.Input),
+                    waypointRadiusPx = r.RadiusPx, waypointDistancePx = r.DistancePx, groundedAtWaypoint = r.AtEndpoint,
+                    waypointContact = r.Contact, r.Mirrored, r.Frontier, physicalAction = r.Buttons,
+                    decoderSampling = r.Sampling, hasNavigationPosition = r.HasPosition });
+                continue;
+            }
+            route ??= new(labelsPath, connectionsPath, fixedObjective);
             var action = VerifyFrame(request.Sample, request.Previous, request.Ticks, ref lastTicks, ref episode);
             if (request.Health is < 0 or > 32 || !request.Sample.HasFiniteCoordinates())
                 throw new InvalidDataException("Invalid Gym telemetry.");
@@ -93,6 +110,10 @@ internal sealed class GymHackerRoute
     internal bool ObjectiveReachable => visit.ObjectiveReachable;
 
     internal GymHackerRoute(string labelsPath, string? connectionsPath, AtlasPoint? fixedObjective)
+        => visit = LoadVisit(labelsPath, connectionsPath, fixedObjective);
+
+    internal static BotHackerVisit LoadVisit(string labelsPath, string? connectionsPath, AtlasPoint? fixedObjective = null,
+        bool includeRoutes = false)
     {
         if (!File.Exists(labelsPath))
             throw new FileNotFoundException("The Gym ground labels are missing.", labelsPath);
@@ -101,7 +122,7 @@ internal sealed class GymHackerRoute
             throw new FileNotFoundException("The frozen Gym path connections are missing.", linksFile);
         var links = new AtlasPathLinkStore(linksFile);
         if (links.Issue is { } linkIssue) throw new InvalidDataException(linkIssue);
-        visit = new BotHackerVisit(new GroundTruthLineStore(labelsPath).Load(), links, fixedObjective);
+        return new BotHackerVisit(new GroundTruthLineStore(labelsPath).Load(), links, fixedObjective, includeRoutes);
     }
 
     internal void Interrupt() => visit.Interrupt();
