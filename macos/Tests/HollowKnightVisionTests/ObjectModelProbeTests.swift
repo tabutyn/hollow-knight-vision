@@ -8,10 +8,11 @@ final class ObjectModelProbeTests: XCTestCase {
         let run = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: run) }
         try FileManager.default.createDirectory(at: run, withIntermediateDirectories: true)
-        let model = try XCTUnwrap(Bundle.module.url(forResource: "probe-detector", withExtension: "mlpackage"))
+        let model = try XCTUnwrap(Bundle.module.url(forResource: "probe-detector", withExtension: "mlpackage")
+            ?? Bundle(for: Self.self).url(forResource: "probe-detector", withExtension: "mlmodelc"))
         try FileManager.default.copyItem(at: model, to: run.appendingPathComponent(model.lastPathComponent))
         // Two synthetic heatmaps score 0.75 and 0.9 on black. The second head has no training evidence.
-        let manifest = #"{"modelFilename":"probe-detector.mlpackage","classIdentifiers":["game.playable-knight","enemies.crawlid"],"trainedClassIdentifiers":["game.playable-knight"]}"#
+        let manifest = #"{"modelFilename":"\#(model.lastPathComponent)","classIdentifiers":["game.playable-knight","enemies.crawlid"],"trainedClassIdentifiers":["game.playable-knight"]}"#
         try Data(manifest.utf8).write(to: run.appendingPathComponent("training.json"))
         let blank = try ObjectModelProbe.run([run.path])
         XCTAssertTrue(blank.ok)
