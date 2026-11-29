@@ -154,9 +154,7 @@ public sealed partial class MenuStencilCatalogBuilder
             PositionedSelector? Inferred(string side)
             {
                 if (geometry is null || Variants(side).Count == 0) return null;
-                var bounds = side == "left" ? new StencilRect(anchor.Bounds.X - geometry.LeftGap - geometry.LeftWidth,
-                    anchor.Bounds.MidY + geometry.LeftCenterYOffset - geometry.LeftHeight / 2, geometry.LeftWidth, geometry.LeftHeight)
-                    : new(anchor.Bounds.Right + geometry.RightGap, anchor.Bounds.MidY + geometry.RightCenterYOffset - geometry.RightHeight / 2, geometry.RightWidth, geometry.RightHeight);
+                var bounds = geometry.Bounds(anchor.Bounds, side == "left");
                 return new(bounds, Variants(side), IdleForegroundMasks: IdleMasks(anchor.ClassIdentifier, bounds));
             }
             options.Add(new(anchor.ClassIdentifier, anchor.Name, anchor.Bounds, geometry,

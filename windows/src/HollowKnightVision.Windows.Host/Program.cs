@@ -164,6 +164,8 @@ internal static class Program
             }
             return SendTrialCommandAsync(command, standardOutput ?? Console.Out, errors);
         }
+        if (arguments.Contains(OfflineMenuCalibration.Flag, StringComparer.Ordinal))
+            return Task.FromResult(OfflineMenuCalibration.Run(arguments, standardOutput ?? Console.Out, standardError ?? Console.Error));
         if (arguments.FirstOrDefault() == MenuCalibrationCapture.Flag)
         {
             if (arguments is not [_, var command, HollowKnightVisionLaunchOptions.AutomationControlFlag]
@@ -981,6 +983,8 @@ internal static class Program
             --atlas-seconds N       Atlas recording duration (default 30).
             --atlas-ppu N           Atlas pixels per world unit (default 64).
             --capture-once PATH     Capture and write the newest frame as a BMP.
+            --calibrate-menu-stencils [--menu-stencil-examples=PATH] [--menu-stencil-calibration-output=PATH]
+                                    Generate selector geometry offline from saved menu examples and captures.
             --menu-calibration COMMAND --enable-automation-control
                                     Read or save a menu stencil frame from a running game.
             --bot-demo-control COMMAND --enable-automation-control

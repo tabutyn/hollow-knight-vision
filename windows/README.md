@@ -575,6 +575,20 @@ selection that recognition cannot identify yet. Bring that row up in Hollow
 Knight before running the command. A successful capture reports its PNG path in
 JSON. Status prints the recognized context and row without writing a capture.
 
+To regenerate menu stencil positions offline, run the installed host against a
+saved example library. The generator searches the full frame for menu objects
+and selector decorations. Its report counts measured and derived rows and lists
+how many matches passed or failed validation. The output uses the same JSON
+format as the Mac app.
+
+```powershell
+& $visionHost --calibrate-menu-stencils --menu-stencil-examples=C:\capture\labeling-v1\examples --menu-stencil-calibration-output=C:\capture\review\menu-stencil-positions.json
+```
+
+With default paths the command reads the app's example library and writes
+`menu-stencil-positions.json` beside the examples directory. Supply an output
+path to compare calibrations before applying them.
+
 Verify the in-game receiver or print one Hacker camera-transform sample:
 
 ```powershell

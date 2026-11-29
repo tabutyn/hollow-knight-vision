@@ -10,6 +10,18 @@ internal static class MenuCatalogTests
     [ ("main-title.start-game", new(50, 40, 30, 8)), ("shared.options", new(55, 65, 20, 8)), ("quit-game.quit-game", new(53, 90, 24, 8)) ];
     private static readonly DateTimeOffset Now = new(2026, 10, 21, 20, 0, 0, TimeSpan.Zero);
 
+    internal static void TestSelectorPairNeedsAnAnnotatedRow()
+    {
+        var fixture = new Fixture();
+        SavedLabelingExample PairAt(double y) => fixture.Example("main-title", [.. MainLabels,
+            (Decoration, new(30, y, 8, 8)), (Decoration, new(90, y, 8, 8))]);
+        Equal("main-title.start-game", MenuStencilCatalogBuilder.SelectedIdentifier(PairAt(46), 160, 120));
+        var between = PairAt(52);
+        Equal<string?>(null, MenuStencilCatalogBuilder.SelectedIdentifier(between, 160, 120));
+        var catalog = fixture.Builder(Context("main-title", MainLabels)).Build([between], null);
+        Check(catalog.Scenes.Single().Geometry is null, "Unlabeled menu row supplied geometry for every option.");
+    }
+
     internal static void TestCurrentUserMenuReferencesWhenRequested()
     {
         if (Environment.GetEnvironmentVariable("HKV_CURRENT_MENU_LOCALITY_ROOT") is not { Length: > 0 } root)

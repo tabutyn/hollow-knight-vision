@@ -1021,6 +1021,7 @@ var tests = new List<(string Name, Action Run)>
     ("synthetic language change releases a tracked foreign advanced scene", MenuTrackerTests.TestLanguageChangeReleasesTrackedForeignAdvancedScene),
     ("synthetic advanced video scene releases to parent menus", MenuTrackerTests.TestVideoAdvancedReleasesToParentMenusAcrossLiveFrames),
     ("menu catalog builds masked text and inferred selector rows", MenuCatalogTests.TestHumanCatalog),
+    ("unlabeled selector rows cannot seed menu geometry", MenuCatalogTests.TestSelectorPairNeedsAnAnnotatedRow),
     ("requested current Brightness, Clear Save, Select Profile and Video references remain recognized",
         MenuCatalogTests.TestCurrentUserMenuReferencesWhenRequested),
     ("focused labels augment scenes while correction markers stay separate", MenuCatalogTests.TestFocusedCorrections),

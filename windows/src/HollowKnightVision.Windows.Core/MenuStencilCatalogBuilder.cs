@@ -235,17 +235,17 @@ public sealed partial class MenuStencilCatalogBuilder
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or NotSupportedException or ArgumentException or FormatException) { return null; }
     }
     private static string Canonical(string identifier) => LabelingClassIdentity.CanonicalIdentifier(identifier);
-    private static LabelingExampleAnnotation[] Selectors(SavedLabelingExample example) => example.Manifest.Annotations.Where(annotation => !annotation.IsHardNegative && Canonical(annotation.ClassIdentifier) == SelectorId).ToArray();
+    internal static LabelingExampleAnnotation[] Selectors(SavedLabelingExample example) => example.Manifest.Annotations.Where(annotation => !annotation.IsHardNegative && Canonical(annotation.ClassIdentifier) == SelectorId).ToArray();
     private static LabelingExampleAnnotation? Annotation(string identifier, SavedLabelingExample example)
     { var matches = example.Manifest.Annotations.Where(annotation => !annotation.IsHardNegative && Canonical(annotation.ClassIdentifier) == identifier).Take(2).ToArray(); return matches.Length == 1 ? matches[0] : null; }
-    private static StencilRect PixelBounds(LabelingExampleAnnotation annotation, int width, int height) => new(annotation.X * width, annotation.Y * height, annotation.Width * width, annotation.Height * height);
+    internal static StencilRect PixelBounds(LabelingExampleAnnotation annotation, int width, int height) => new(annotation.X * width, annotation.Y * height, annotation.Width * width, annotation.Height * height);
     private static StencilRect ExpandedBounds(StencilRect bounds, string context, string identifier) => context == "quit-game" && identifier == "quit-game.quit-game" ? bounds with { Width = bounds.Width + 7 } : bounds;
     private static bool Compatible(StencilRect bounds, StencilRect nominal, double dx, double dy, double minW, double maxW, double minH, double maxH) =>
         Math.Abs(bounds.MidX - nominal.MidX) <= dx && Math.Abs(bounds.MidY - nominal.MidY) <= dy && bounds.Width >= nominal.Width * minW && bounds.Width <= nominal.Width * maxW && bounds.Height >= nominal.Height * minH && bounds.Height <= nominal.Height * maxH;
     private static int Mode(IEnumerable<int> values) => values.GroupBy(value => value).OrderByDescending(group => group.Count()).ThenBy(group => group.Key).First().Key;
     private static double Median(IEnumerable<double> values)
     { var sorted = values.Order().ToArray(); return sorted.Length == 0 ? 0 : sorted.Length % 2 == 0 ? (sorted[sorted.Length / 2 - 1] + sorted[sorted.Length / 2]) / 2 : sorted[sorted.Length / 2]; }
-    private static StencilRect MedianRect(IEnumerable<StencilRect> source)
+    internal static StencilRect MedianRect(IEnumerable<StencilRect> source)
     { var rects = source.ToArray(); return new(Median(rects.Select(rect => rect.X)), Median(rects.Select(rect => rect.Y)), Median(rects.Select(rect => rect.Width)), Median(rects.Select(rect => rect.Height))); }
     private static bool SameReference(ImageStencilReference a, ImageStencilReference b) => a.Width == b.Width && a.Height == b.Height && a.Rgb.SequenceEqual(b.Rgb)
         && (a.Mask is null && b.Mask is null || a.Mask is not null && b.Mask is not null && a.Mask.SequenceEqual(b.Mask));
@@ -258,6 +258,7 @@ public sealed partial class MenuStencilCatalogBuilder
         return example.Manifest.Annotations.Where(annotation => !annotation.IsHardNegative && Canonical(annotation.ClassIdentifier) != SelectorId)
             .Select(annotation => (Id: Canonical(annotation.ClassIdentifier), Bounds: PixelBounds(annotation, width, height)))
             .Where(item => item.Bounds.Width * item.Bounds.Height <= 5000 && item.Bounds.X > selectors[0].MidX && item.Bounds.Right < selectors[^1].MidX)
+            .Where(item => Math.Abs(item.Bounds.MidY - centerY) <= Math.Max(6, item.Bounds.Height / 2))
             .OrderBy(item => Math.Abs(item.Bounds.MidY - centerY)).Select(item => item.Id).FirstOrDefault();
     }
     private static SelectorGeometry? Geometry(IEnumerable<SavedLabelingExample> examples, int width, int height, string? required,
