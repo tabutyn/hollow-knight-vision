@@ -25,13 +25,20 @@ public readonly record struct BotPolicyAction(int Horizontal, int Aim, int Jump,
             if (BotNativePolicy.ArgMax(logits, 10 + 2 * i, 2) == 1) buttons |= ExtraHeads[i];
         return this with { AbilityButtons = buttons };
     }
-    public string DisplayName => this == default ? "neutral" : string.Join(" + ", new[]
+    public string DisplayName
     {
-        Horizontal == 1 ? "left" : Horizontal == 2 ? "right" : null,
-        Aim == 1 ? "up" : Aim == 2 ? "down" : null,
-        Jump == 1 ? "jump" : null,
-        Attack == 1 ? "attack" : null
-    }.OfType<string>());
+        get
+        {
+            var names = new List<string>();
+            if (Horizontal != 0) names.Add(Horizontal == 1 ? "left" : "right");
+            if (Aim != 0) names.Add(Aim == 1 ? "up" : "down");
+            if (Jump == 1) names.Add("jump");
+            if (Attack == 1) names.Add("attack");
+            if (AbilityButtons is { } abilities)
+                names.AddRange(ExtraHeads.Where(button => abilities.HasFlag(button)).Select(button => button.ToString()));
+            return names.Count == 0 ? "neutral" : string.Join(" + ", names);
+        }
+    }
 
     public static BotPolicyAction FromButtons(InputButtons buttons) => new(
         (buttons & (InputButtons.Left | InputButtons.Right)) switch { InputButtons.Left => 1, InputButtons.Right => 2, _ => 0 },

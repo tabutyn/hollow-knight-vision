@@ -68,16 +68,33 @@ final class BotStarterPolicyTests: XCTestCase {
                 bot.configure(canContinue: { true }, begin: { UUID() }, apply: { action, _, _ in
                     sent.append(action.buttons); return true
                 }, neutralize: { _ in }, end: { _ in released = true })
-                if skill.usesMovementActor { bot.start(domain: domain) }
-                let receipt = bot.dispatch(.init(objective: "Test", success: "Control observed", choices: [choice], shopping: []),
-                          context: sight.context, generation: sight.generation, domain: domain)
+                let plan = BotSkillPlan(objective: "Test", success: "Control observed", choices: [choice], shopping: [])
+                func dispatch() -> String {
+                    bot.dispatch(plan, context: sight.context, generation: sight.generation, domain: domain)
+                }
                 if skill.usesMovementActor {
-                    XCTAssertTrue(receipt.contains("require a movement actor"), receipt)
+                    XCTAssertTrue(dispatch().contains("require a movement actor"))
+                    XCTAssertFalse(bot.isActive)
+                    bot.start(domain: domain)
+                    XCTAssertTrue(bot.isActive)
+                    var features = [Double](repeating: 0, count: BotObservationContract.featureCount)
+                    features[0] = 0.5; features[4] = 1
+                    bot.observe(BotObservation(type: "observation", captureTimestamp: 10, capturedAt: 10, availableAt: 10,
+                        generation: 7, roomID: 1, roomRevision: 1, detectionTimestamp: 10, detectionFrameID: nil,
+                        modelVersion: nil, bestKnightConfidence: 1, features: features, issues: [],
+                        terrainSource: domain == .hacker ? "human-authored" : "detected"))
+                    let tick = expectation(description: "Previous owner holds a button")
+                    DispatchQueue.main.async { tick.fulfill() }
+                    wait(for: [tick], timeout: 1)
+                    XCTAssertEqual(sent, [.right])
+                    XCTAssertTrue(dispatch().contains("require a movement actor"))
                     XCTAssertTrue(released)
                     XCTAssertFalse(bot.isActive)
-                    XCTAssertTrue(sent.isEmpty)
+                    XCTAssertEqual(bot.lastAction.buttons, [])
+                    XCTAssertEqual(sent, [.right])
                     continue
                 }
+                _ = dispatch()
                 XCTAssertTrue(bot.isActive)
                 if let width = widths[skill] {
                     XCTAssertEqual(try BotSkillInputLayout(skill: skill, schema: 14).columns.count, width)
