@@ -1009,6 +1009,50 @@ internal static class BotPolicyTests
         return width;
     }
 
+    internal static void TestThinkingMovementUsesOnlyActorButtons()
+    {
+        var temp = Directory.CreateTempSubdirectory("hkv-thinking-movement-");
+        try
+        {
+            var four = ConstantActor(temp.FullName, new(2, 0, 0, 1), masked: false);
+            var names = BotPolicyContract.Names(14)!;
+            var width = names.Count * BotRecordingContract.HistoryLength;
+            var nine = EditRuntime(temp.FullName, model =>
+            {
+                model["observationSchemaVersion"] = 14;
+                model["featureNames"] = JsonSerializer.SerializeToNode(names);
+                model["actionSizes"] = JsonSerializer.SerializeToNode(new[] { 3, 3, 2, 2, 2, 2, 2, 2, 2 });
+                var scores = new float[] { 0,0,1, 1,0,0, 1,0, 0,1, 0,1, 0,1, 0,1, 0,1, 0,1 };
+                model["layers"] = JsonSerializer.SerializeToNode(new[] { new { inputSize = width, outputSize = 20,
+                    activation = "linear", weights = new float[width * 20], biases = scores } });
+            });
+            var route = new ThinkingRoute("Pass", new(-60, 0), new(-20, 0), new(-.5, .7, .1, .4, true));
+            var scene = new ThinkingScene(8, true, null, [], [], [route]);
+            var scope = new ThinkingScope(7, BotCaptureDomain.Gameplay, "Pass", null, 8);
+            var sight = new ThinkingSight(scope, 10, true, null, null, [], scene);
+            var features = new double[BotRecordingContract.FeatureNames.Count];
+            features[0] = .5;
+            features[4] = features[6] = 1;
+            var row = new BotCaptureObservation(10, 10, 10, 7, 8, 1, features, [], "detected") { DetectionTimestamp = 10 };
+            var baseButtons = InputButtons.Right | InputButtons.ActionX;
+            foreach (var action in new[] { ThinkingAction.Explore, ThinkingAction.Traverse })
+            {
+                var candidate = new ThinkingCandidate("c0", action.ToString(), new Dictionary<string, object>(), action, 8, Route: route);
+                var motion = new ThinkingManeuver(candidate, sight, 10).Step(sight, 10.02, InputButtons.Left, false, 1);
+                if (motion.Finished || motion.Buttons != InputButtons.None) throw new Exception("Route generated scripted input.");
+                foreach (var (actor, expected) in new (BotNativePolicy?, InputButtons)[]
+                    { (null, InputButtons.None), (four, baseButtons), (nine, baseButtons | InputButtons.ActionA | InputButtons.SkillAbilities) })
+                {
+                    var drive = new ThinkingAbilityDrive(null, actor, candidate);
+                    var applied = drive.Apply(motion, sight, row, InputButtons.Left, 10.02, skillControlsAvailable: true);
+                    if (applied != expected || drive.Apply(motion, sight, null, applied, 10.03, true) != InputButtons.None)
+                        throw new Exception($"{action} produced {applied} instead of {expected}, or held input on a missing observation.");
+                }
+            }
+        }
+        finally { temp.Delete(recursive: true); }
+    }
+
     private static BotNativePolicy ConstantActor(string root, BotPolicyAction action, bool masked)
     {
         WriteRuntime(root);

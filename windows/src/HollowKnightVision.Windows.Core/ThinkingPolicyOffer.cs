@@ -68,6 +68,7 @@ public sealed record ThinkingCandidate(string Id, string Policy, IReadOnlyDictio
 {
     public ThinkingMenuPage? MenuPage { get; init; }
     public string? ElementId { get; init; }
+    public bool UsesMovementActor => Action is ThinkingAction.Explore or ThinkingAction.Traverse;
     public bool IsEligible(ThinkingSight sight)
     {
         if (MenuPage is { } page)

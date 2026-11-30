@@ -6,7 +6,7 @@ namespace HollowKnightVision.Windows.Core;
 /// <summary>Frozen nine-head actor used for a measured Hacker waypoint episode.</summary>
 public sealed class BotTraverseActor
 {
-    private static readonly int[] HeadSizes = [3, 3, 2, 2, 2, 2, 2, 2, 2];
+    internal static readonly int[] HeadSizes = [3, 3, 2, 2, 2, 2, 2, 2, 2];
     private sealed record Export(int SchemaVersion, int ObservationSchemaVersion, string[] FeatureNames,
         int HistoryLength, int[] ActionSizes, BotNativePolicy.Layer[] Layers, string? TraverseInputFrame,
         [property: JsonPropertyName("sourceCheckpointSHA256")] string SourceHash);
