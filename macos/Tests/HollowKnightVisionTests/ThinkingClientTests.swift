@@ -235,13 +235,22 @@ final class ThinkingClientTests: XCTestCase {
         let selectedRight = try contract.resolve(Data(#"{"policy":"traverse","parameters":{"waypointId":1}}"#.utf8))
         XCTAssertEqual(contract.rows(selectedBy: selectedRight).map(\.selected), [false, true, false])
         XCTAssertTrue(contract.rows()[1].target.contains("(30, 0)"))
-        for (index, expectedID, expectedTarget, expectedButtons) in [
-            (1, "c1", right, InputBridgeButtons.right), (0, "c0", left, InputBridgeButtons.left)
+        let names = BotObservationContract.policyNames(for: 14)!
+        let width = names.count * BotObservationContract.historyLength
+        let heads = BotObservationContract.traverseActionSizes
+        // Prefer Right + Attack + Quick Cast even when the bound route points left.
+        let biases: [Float] = [0, 0, 1, 1, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 1, 0, 1, 0, 1, 0]
+        let actor = try BotNativePolicy(document: .init(schemaVersion: 1, observationSchemaVersion: 14,
+            modelName: "Offline actor", featureNames: names, historyLength: BotObservationContract.historyLength,
+            actionSizes: heads, sourceCheckpointSHA256: "test", layers: [.init(inputSize: width, outputSize: biases.count,
+                activation: "linear", weights: .init(repeating: 0, count: width * biases.count), biases: biases)]))
+        let selectedLeft = try contract.resolve(Data(#"{"policy":"traverse","parameters":{"waypointId":0}}"#.utf8))
+        for (plan, expectedID, expectedTarget, skill) in [
+            (selectedRight, "c1", right, BotSkill.traverse), (selectedLeft, "c0", left, .traverse),
+            (explore, "c2", left, .explore)
         ] {
-            let plan = try contract.resolve(JSONSerialization.data(withJSONObject:
-                ["policy": "traverse", "parameters": ["waypointId": index]]))
             sight.scene?.routes = [left, right]
-            let bot = BotPlaybackController(loadModel: false, now: { 10 }, hasFocus: { true })
+            let bot = BotPlaybackController(policy: actor, domain: .gameplay, now: { 10 }, hasFocus: { true })
             bot.skillSight = { sight }
             var selected: BotSkillChoice?, pressed: [InputBridgeButtons] = []
             bot.onSkillEvent = { _, choice, _, event, _ in if event == "selected" { selected = choice } }
@@ -251,7 +260,7 @@ final class ThinkingClientTests: XCTestCase {
             let handoff = bot.dispatch(plan, context: sight.context, generation: 7, domain: .gameplay)
             XCTAssertTrue(handoff.contains("Dispatched · " + expectedID), handoff)
             XCTAssertEqual(selected?.candidateID, expectedID)
-            XCTAssertEqual(selected?.policy, .traverse)
+            XCTAssertEqual(selected?.policy, skill)
             XCTAssertEqual(selected?.binding, .init(room: 8, target: .traverse(expectedTarget)))
             var features = [Double](repeating: 0, count: BotObservationContract.featureCount)
             features[0] = 0.5; features[4] = 1
@@ -265,7 +274,7 @@ final class ThinkingClientTests: XCTestCase {
             let applied = expectation(description: "Playback consumes target observation")
             DispatchQueue.main.async { applied.fulfill() }
             wait(for: [applied], timeout: 2)
-            XCTAssertEqual(pressed.last, expectedButtons)
+            XCTAssertEqual(pressed, [[.right, .actionX, .quickCast]])
             bot.stop()
         }
         sight.scene?.routes = [left]

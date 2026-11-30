@@ -6,10 +6,25 @@ namespace HollowKnightVision.Windows.Core;
 
 public readonly record struct BotPolicyAction(int Horizontal, int Aim, int Jump, int Attack)
 {
+    private static readonly InputButtons[] ExtraHeads = [InputButtons.ActionA, InputButtons.QuickCast,
+        InputButtons.Dash, InputButtons.SuperDash, InputButtons.DreamNail];
+    // Null identifies the original four-head export, including in parity fixtures.
+    internal InputButtons? AbilityButtons { get; init; }
     public InputButtons Buttons => (Horizontal == 1 ? InputButtons.Left : Horizontal == 2 ? InputButtons.Right : InputButtons.None)
         | (Aim == 1 ? InputButtons.Up : Aim == 2 ? InputButtons.Down : InputButtons.None)
-        | (Jump == 1 ? InputButtons.ActionZ : InputButtons.None) | (Attack == 1 ? InputButtons.ActionX : InputButtons.None);
-    public int[] Values => [Horizontal, Aim, Jump, Attack];
+        | (Jump == 1 ? InputButtons.ActionZ : InputButtons.None) | (Attack == 1 ? InputButtons.ActionX : InputButtons.None)
+        | (AbilityButtons ?? InputButtons.None);
+    public int[] Values => AbilityButtons is { } abilities
+        ? [Horizontal, Aim, Jump, Attack, .. ExtraHeads.Select(button => abilities.HasFlag(button) ? 1 : 0)]
+        : [Horizontal, Aim, Jump, Attack];
+
+    internal BotPolicyAction WithAbilities(IReadOnlyList<float> logits)
+    {
+        var buttons = InputButtons.None;
+        for (int i = 0; i < ExtraHeads.Length; i++)
+            if (BotNativePolicy.ArgMax(logits, 10 + 2 * i, 2) == 1) buttons |= ExtraHeads[i];
+        return this with { AbilityButtons = buttons };
+    }
     public string DisplayName => this == default ? "neutral" : string.Join(" + ", new[]
     {
         Horizontal == 1 ? "left" : Horizontal == 2 ? "right" : null,
@@ -78,11 +93,12 @@ public sealed class BotNativePolicy
         if (document.SourceSha256 != checkpointHash
             || BotPolicyContract.Names(document.ObservationSchemaVersion) is not { } names
             || document.FeatureNames is null || !document.FeatureNames.SequenceEqual(names)
-            || document.ActionSizes is null || !document.ActionSizes.SequenceEqual(BotRecordingContract.ActionSizes)
+            || document.ActionSizes is null || !(document.ActionSizes.SequenceEqual(BotRecordingContract.ActionSizes)
+                || document.ObservationSchemaVersion is 14 or 17 && document.ActionSizes.SequenceEqual(BotTraverseActor.HeadSizes))
             || document.HistoryLength != BotRecordingContract.HistoryLength || string.IsNullOrWhiteSpace(document.ModelName))
             throw new InvalidDataException("The bot policy uses an incompatible observation contract.");
         var inputs = InputWidth(document.SchemaVersion, document.InputColumns, names.Count * document.HistoryLength);
-        ValidateLayers(document.Layers, inputs, 10, document.ObservationSchemaVersion == BotPolicyContract.LandingVersion ? 518 : 512);
+        ValidateLayers(document.Layers, inputs, document.ActionSizes.Sum(), document.ObservationSchemaVersion == BotPolicyContract.LandingVersion ? 518 : 512);
         if (document.PitPolicy is { } pit)
         {
             if (document.RecoveryManeuver is not null)
@@ -161,9 +177,10 @@ public sealed class BotNativePolicy
 
     public static BotPolicyAction Action(IReadOnlyList<float> logits)
     {
-        if (logits.Count != 10 || logits.Any(value => !float.IsFinite(value)))
+        if (logits.Count is not (10 or 20) || logits.Any(value => !float.IsFinite(value)))
             throw new InvalidDataException("Invalid bot action scores.");
-        return new(ArgMax(logits, 0, 3), ArgMax(logits, 3, 3), ArgMax(logits, 6, 2), ArgMax(logits, 8, 2));
+        var action = new BotPolicyAction(ArgMax(logits, 0, 3), ArgMax(logits, 3, 3), ArgMax(logits, 6, 2), ArgMax(logits, 8, 2));
+        return logits.Count == 20 ? action.WithAbilities(logits) : action;
     }
 
     internal static int ArgMax(IReadOnlyList<float> logits, int offset, int size)

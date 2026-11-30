@@ -36,7 +36,7 @@ public partial class MainWindow
             Volatile.Write(ref latestThinkingLandmarks, new(publication.Frame, generation, capturedAt, signs, npcs));
     }
     private sealed record ThinkingAuthored(int Epoch, GroundTruthLineDocument Labels);
-    private sealed record ThinkingAbilityModel(BotLearnedSkill? Skill, BotNativePolicy? Motor, BotStarterPolicy? Starter = null);
+    private sealed record ThinkingAbilityModel(BotLearnedSkill? Skill, BotNativePolicy? Motor);
     private sealed record ThinkRequest(ThinkingPlan Plan, double Time, IReadOnlyDictionary<string, ThinkingAbilityModel>? Models);
     private sealed record ThinkingLease(Guid Owner, BotRun? PriorRun, ThinkingManeuver Maneuver, ThinkingAbilityDrive? Ability,
         ThinkingPlan Plan, GroundTruthLineDocument Authored, BotEvaluationRecorder? Evaluation);
@@ -266,15 +266,24 @@ public partial class MainWindow
         Guid? owner;
         if (prior is not null)
         {
-            if (!prior.Playing || prior.Domain != sight.Scope.Domain || Volatile.Read(ref prior.Loaded)?.Policy is not { } policy)
+            if (!prior.Playing || prior.Domain != sight.Scope.Domain || Volatile.Read(ref prior.Loaded)?.Policy is null)
             {
                 PostThinkingHandoff("Bot playback is currently unavailable.");
                 return;
             }
-            gameControls.NeutralizeBotControl(prior.Owner);
-            policy.ResetHistory();
-            owner = prior.Owner;
             if (model is not null && !ReferenceEquals(model.Motor, Volatile.Read(ref prior.Loaded)?.Motor)) model = null;
+        }
+        if (candidate.UsesMovementActor && model?.Motor is null)
+        {
+            if (prior is not null) StopBotPlayback(reason: "missing-movement-actor");
+            PostThinkingHandoff("Explore and Traverse require a movement actor.");
+            return;
+        }
+        if (prior is not null)
+        {
+            gameControls.NeutralizeBotControl(prior.Owner);
+            Volatile.Read(ref prior.Loaded)?.Policy?.ResetHistory();
+            owner = prior.Owner;
         }
         else owner = gameControls.BeginBotControl();
 
@@ -283,17 +292,17 @@ public partial class MainWindow
             PostThinkingHandoff("Release the game controls before a policy can start.");
             return;
         }
-        var ability = model is null || model.Starter is null && !gameControls.SkillControlsAvailable
-            ? null : new ThinkingAbilityDrive(model.Skill, model.Motor, candidate, model.Starter);
+        var ability = model is null || !candidate.UsesMovementActor && !gameControls.SkillControlsAvailable
+            ? null : new ThinkingAbilityDrive(model.Skill, model.Motor, candidate);
         var authored = prior?.Authored ?? Volatile.Read(ref thinkingAuthored)?.Labels ?? new GroundTruthLineDocument();
-        var motor = candidate.Action is ThinkingAction.Traverse or ThinkingAction.Explore && ability is not null ? model?.Motor : null;
+        var motor = candidate.UsesMovementActor ? model?.Motor : null;
         var evaluation = prior is null
             ? new BotEvaluationRecorder(BotEvaluationRoot, sight.Scope.Domain, motor?.Name ?? "Built-in playing policies",
                 motor?.SourceCheckpointSha256, authored, sight.Scope.Generation, sight.CapturedAt)
             : Volatile.Read(ref prior.Evaluation);
         evaluation?.RecordSkill(plan, candidate, plan.Scope.Context, "selected", now);
         Volatile.Write(ref thinkingLease, new(leaseOwner, prior, new(candidate, sight, now), ability, plan, authored, evaluation));
-        PostThinkingHandoff($"Dispatched · {candidate.Id} · {candidate.Action}" + (ability is null ? "" : " · learned abilities"));
+        PostThinkingHandoff($"Dispatched · {candidate.Id} · {candidate.Action}" + (motor is not null ? " · " + motor.Name : ability is null ? "" : " · learned abilities"));
     }
 
     private async Task<string> SubmitThinkingPlanAsync(ThinkingPlan plan, CancellationToken token, ThinkingFrame sourceFrame)
@@ -303,7 +312,7 @@ public partial class MainWindow
         var active = Volatile.Read(ref botPlayback);
         var motor = active?.Domain == plan.Scope.Domain ? Volatile.Read(ref active.Loaded)?.Motor : null;
         IReadOnlyDictionary<string, ThinkingAbilityModel>? models = null;
-        if (plan.Scores.Any(s => s.Candidate.Action == ThinkingAction.Explore) || gameControls.SkillControlsAvailable && plan.Scores.Count > 0)
+        if (plan.Scores.Any(s => s.Candidate.UsesMovementActor) || gameControls.SkillControlsAvailable && plan.Scores.Count > 0)
         {
             try
             {
@@ -323,33 +332,24 @@ public partial class MainWindow
     private Dictionary<string, ThinkingAbilityModel> LoadThinkingAbilityModels(ThinkingPlan plan, BotNativePolicy? motor)
     {
         var models = new Dictionary<string, ThinkingAbilityModel>(StringComparer.Ordinal);
-        var skills = new Dictionary<BotAbilitySkill, BotLearnedSkill?>();
         foreach (var score in plan.Scores)
         {
             var candidate = score.Candidate;
-            var ability = candidate.Action switch
+            if (candidate.UsesMovementActor)
             {
-                ThinkingAction.Traverse => Load(BotAbilitySkill.Traverse),
-                ThinkingAction.Explore => Load(BotAbilitySkill.Explore),
-                ThinkingAction.Fight => Load(BotAbilitySkill.Fight),
-                _ => null
-            };
-            if (ability is null && candidate.Action != ThinkingAction.Explore) continue;
-            motor ??= new BotModelStore(BotRoot, plan.Scope.Domain).LoadPlayback()?.Policy;
-            if (motor is not null && ability is not null && motor.Version != ability.ObservationSchema)
-                throw new InvalidDataException("The ability model observation schema differs from the selected PPO checkpoint.");
-            var starter = candidate.Action == ThinkingAction.Explore ? BotStarterPolicy.Load(BotAbilitySkill.Explore,
-                Math.Max(BotPolicyContract.CurrentVersion, ability?.ObservationSchema ?? motor?.Version ?? BotPolicyContract.CurrentVersion)) : null;
-            models[candidate.Id] = new(ability, motor, starter);
+                motor ??= new BotModelStore(BotRoot, plan.Scope.Domain).LoadPlayback()?.Policy;
+                models[candidate.Id] = new(null, motor);
+            }
+            else if (candidate.Action == ThinkingAction.Fight &&
+                BotLearnedSkill.Load(BotRoot, plan.Scope.Domain, BotAbilitySkill.Fight) is { } ability)
+            {
+                motor ??= new BotModelStore(BotRoot, plan.Scope.Domain).LoadPlayback()?.Policy;
+                if (motor is not null && motor.Version != ability.ObservationSchema)
+                    throw new InvalidDataException("The ability model observation schema differs from the selected PPO checkpoint.");
+                models[candidate.Id] = new(ability, motor);
+            }
         }
         return models;
-
-        BotLearnedSkill? Load(BotAbilitySkill skill)
-        {
-            if (!skills.TryGetValue(skill, out var model))
-                skills[skill] = model = BotLearnedSkill.Load(BotRoot, plan.Scope.Domain, skill);
-            return model;
-        }
     }
 
     private string QueueThinkingPlan(ThinkingPlan plan, IReadOnlyDictionary<string, ThinkingAbilityModel>? models)

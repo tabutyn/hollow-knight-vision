@@ -48,9 +48,11 @@ Each decision sends both bundled schemas in the user message, alongside the scre
 
 | Policy | Example Gemma reply | What Vision does |
 | --- | --- | --- |
-| Explore | `{"policy":"explore","parameters":{}}` | Runs the Explore motor. Vision binds the current frontier when available and measures new Atlas coverage. |
-| Traverse | `{"policy":"traverse","parameters":{"waypointId":1}}` | Resolves this offer’s waypoint to its room, chart and coordinates. Checks the route again before moving. |
+| Explore | `{"policy":"explore","parameters":{}}` | Binds the current frontier when available and sends the selected movement actor’s buttons. Vision measures new Atlas coverage. |
+| Traverse | `{"policy":"traverse","parameters":{"waypointId":1}}` | Resolves this offer’s waypoint to its room, chart and coordinates. Checks the route again and supplies its direction to the selected movement actor. |
 | Interact | `{"policy":"interact","parameters":{"verb":"inspect","targetId":0}}` | Checks that the same INSPECT prompt is still present, taps Up and verifies a new passage. A LISTEN prompt offers `talk` with its own handle. |
+
+Explore and Traverse require a selected movement actor on both platforms. If it is missing, Vision releases bot control. The actor supplies movement and ability buttons.
 
 A detected sign triggers reasoning even before the Knight can read it. Vision sends the full clean game image with the sign’s top-left-origin bounds. If the sign is distant, Gemma can choose among the offered movement actions. A later INSPECT cue triggers a fresh offer with Interact.
 

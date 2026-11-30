@@ -3,6 +3,8 @@ import Foundation
 enum BotSkill: String, CaseIterable, Codable {
     case explore, traverse, interact, fight, recover, progress
 
+    var usesMovementActor: Bool { self == .explore || self == .traverse }
+
     var initialPoints: Int {
         switch self {
         case .explore: 40

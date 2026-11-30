@@ -79,7 +79,10 @@ final class BotPlaybackController: ObservableObject {
         var run = Maneuver(choice: choice, plan: plan, start: now(), sight: sight)
         if let id = controlSessionID, isActive {
             do { try configureSkill(choice, sight: sight) }
-            catch { return "Skipped · " + error.localizedDescription }
+            catch {
+                if choice.policy.usesMovementActor { stop(reason: error.localizedDescription) }
+                return "Skipped · " + error.localizedDescription
+            }
             // Release the preceding motor action before the new policy owns this lease.
             neutralizeControl(id)
             lastAction = .neutral
@@ -255,6 +258,14 @@ final class BotPlaybackController: ObservableObject {
     }
 
     private func configureSkill(_ choice: BotSkillChoice?, sight: SkillSight?) throws {
+        if let choice, choice.policy.usesMovementActor {
+            guard choice.control == .native, policy != nil else {
+                throw BotRuntimeError.incompatible("Explore and Traverse require a movement actor and native control.")
+            }
+            starter = nil
+            learnedSkill = nil
+            return
+        }
         let schema = policy?.document.observationSchemaVersion ?? BotObservationContract.nearestGeometryPolicyVersion
         var head: BotLearnedSkill?
         if let choice, choice.control == .native, sight?.hasAbilityControls == true {
@@ -390,7 +401,6 @@ final class BotPlaybackController: ObservableObject {
             manualRoute = route
             observation.roadHint = route.hint
         }
-        var boundWaypoint: BotRoadHint?
         if let maneuver {
             guard maneuver.choice.control == .native else { return }
             if case .traverse(let target) = maneuver.choice.binding?.target,
@@ -414,8 +424,7 @@ final class BotPlaybackController: ObservableObject {
                     finishManeuver("Bound target expired", id: id); return
                 }
                 if case .traverse(let target) = binding.target {
-                    boundWaypoint = scene.routes.first { $0.matches(target) }?.hint
-                    observation.roadHint = boundWaypoint
+                    observation.roadHint = scene.routes.first { $0.matches(target) }?.hint
                 }
             }
             if now() - maneuver.start >= maneuver.choice.control.duration {
@@ -442,10 +451,10 @@ final class BotPlaybackController: ObservableObject {
             var action = motor ?? .neutral
             if let starter {
                 if schema >= 14 {
-                    action = try starter.action(raw: input, motor: motor, waypoint: boundWaypoint)
+                    action = try starter.action(raw: input, motor: motor)
                 } else if let raw = starterHistory.input(observation, previousAction: lastAction, now: now, schema: 14,
                                                          maskedKnightDeadline: maskedKnightDeadline) {
-                    action = try starter.action(raw: raw, motor: motor, waypoint: boundWaypoint)
+                    action = try starter.action(raw: raw, motor: motor)
                 }
             }
             if let learnedSkill, skillSight()?.hasAbilityControls == true {

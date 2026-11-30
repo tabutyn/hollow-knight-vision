@@ -33,7 +33,7 @@ final class BotStarterPolicyTests: XCTestCase {
             apply: { _, _, _ in true }, neutralize: { _ in }, end: { _ in released += 1 })
         bot.start(domain: .gameplay)
         let plan = BotSkillPlan(objective: "Cross", success: "Landing", choices: [
-            .init(policy: .traverse, control: .jumpRight, points: 65, cue: "")], shopping: [])
+            .init(policy: .fight, control: .pogo, points: 65, cue: "")], shopping: [])
         var events = [String]()
         let ended = expectation(description: "Bounded maneuver completes")
         bot.onSkillEvent = { _, _, _, event, _ in
@@ -41,7 +41,7 @@ final class BotStarterPolicyTests: XCTestCase {
             if event.contains("maneuver finished") { ended.fulfill() }
         }
         _ = bot.dispatch(plan, context: "Pass", generation: 3, domain: .gameplay)
-        XCTAssertEqual(bot.lastAction.buttons, [.right, .actionZ])
+        XCTAssertEqual(bot.lastAction.buttons, [.down, .actionX])
         time += 0.3
         wait(for: [ended], timeout: 2)
         XCTAssertEqual(events.first, "selected")
@@ -52,8 +52,8 @@ final class BotStarterPolicyTests: XCTestCase {
         XCTAssertEqual(released, 1)
     }
 
-    func testAllSixPoliciesExecuteWithoutWeightsThroughPlayback() throws {
-        let expected: [BotSkill: InputBridgeButtons] = [.explore: .left, .traverse: .left,
+    func testActorlessDispatchReleasesMovementAndPreservesOtherPolicies() throws {
+        let expected: [BotSkill: InputBridgeButtons] = [
             .fight: [.left, .actionX], .recover: .right, .progress: [.right, .actionX], .interact: .up]
         let widths: [BotSkill: Int] = [.explore: 123, .traverse: 274, .fight: 130, .recover: 139, .progress: 153]
         for domain in BotDomain.allCases {
@@ -68,8 +68,16 @@ final class BotStarterPolicyTests: XCTestCase {
                 bot.configure(canContinue: { true }, begin: { UUID() }, apply: { action, _, _ in
                     sent.append(action.buttons); return true
                 }, neutralize: { _ in }, end: { _ in released = true })
-                _ = bot.dispatch(.init(objective: "Test", success: "Control observed", choices: [choice], shopping: []),
+                if skill.usesMovementActor { bot.start(domain: domain) }
+                let receipt = bot.dispatch(.init(objective: "Test", success: "Control observed", choices: [choice], shopping: []),
                           context: sight.context, generation: sight.generation, domain: domain)
+                if skill.usesMovementActor {
+                    XCTAssertTrue(receipt.contains("require a movement actor"), receipt)
+                    XCTAssertTrue(released)
+                    XCTAssertFalse(bot.isActive)
+                    XCTAssertTrue(sent.isEmpty)
+                    continue
+                }
                 XCTAssertTrue(bot.isActive)
                 if let width = widths[skill] {
                     XCTAssertEqual(try BotSkillInputLayout(skill: skill, schema: 14).columns.count, width)

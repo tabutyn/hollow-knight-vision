@@ -138,8 +138,8 @@ internal static class ThinkingHandoffTests
         var offer = new ThinkingPolicyOffer(sight);
         var traverse = new ThinkingManeuver(offer.Candidates[0], sight, 10);
         var move = traverse.Step(sight, 10.02, InputButtons.None, false, 0);
-        Check(move.Buttons == (InputButtons.Right | InputButtons.ActionZ) && move.Deadline <= 10.16, "route jump and short lease");
-        Check(traverse.Step(sight, 10.12, move.Buttons, false, 0).Buttons == InputButtons.Right, "jump needs a release");
+        Check(move.Buttons == InputButtons.None && move.Deadline <= 10.16, "a bound route supplies no buttons without its actor");
+        Check(traverse.Step(sight, 10.12, InputButtons.ActionZ, false, 1).Buttons == InputButtons.None, "a blockage cannot trigger a scripted jump");
         Check(traverse.Step(sight with { Scene = Scene with { Routes = [Route with { Waypoint = new(42,85) }] } },
             10.15, move.Buttons, false, 0).Finished, "waypoint replacement revokes navigation");
 

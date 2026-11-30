@@ -61,16 +61,13 @@ public sealed class ThinkingManeuver(ThinkingCandidate candidate, ThinkingSight 
         if (Candidate.Action == ThinkingAction.Continue && !Candidate.IsEligible(sight))
             return Finish("Menu selection changed.");
         InputButtons buttons;
-        if (Candidate.Action is ThinkingAction.Explore or ThinkingAction.Traverse or ThinkingAction.Fight or ThinkingAction.Lifeblood)
+        if (Candidate.UsesMovementActor)
+            buttons = InputButtons.None; // The learned actor supplies all movement buttons.
+        else if (Candidate.Action is ThinkingAction.Fight or ThinkingAction.Lifeblood)
         {
             if (now - lastNativeAt >= .075)
             {
-                nativeButtons = Candidate.Action switch
-                {
-                    ThinkingAction.Explore when Candidate.Route is null => InputButtons.None,
-                    ThinkingAction.Explore or ThinkingAction.Traverse => Traverse(sight.Scene!, previous, blockage),
-                    _ => Approach(sight.Scene!, previous)
-                };
+                nativeButtons = Approach(sight.Scene!, previous);
                 lastNativeAt = now;
             }
             buttons = nativeButtons;
@@ -108,14 +105,6 @@ public sealed class ThinkingManeuver(ThinkingCandidate candidate, ThinkingSight 
         menuPulse = button;
         pulseAt = now;
         return new(button, now + .1, "Menu input");
-    }
-
-    private InputButtons Traverse(ThinkingScene scene, InputButtons previous, double blockage)
-    {
-        var road = scene.Routes.First(route => route.Matches(Candidate.Route!)).Road;
-        var move = Horizontal(road.Dx);
-        return (road.Dy > .20 || Math.Abs(blockage) > .5) && !previous.HasFlag(InputButtons.ActionZ)
-            ? move | InputButtons.ActionZ : move;
     }
 
     private InputButtons Approach(ThinkingScene scene, InputButtons previous)
