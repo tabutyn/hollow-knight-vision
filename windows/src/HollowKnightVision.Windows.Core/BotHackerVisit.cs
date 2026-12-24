@@ -39,6 +39,7 @@ public sealed class BotHackerVisit(GroundTruthLineDocument labels, AtlasPathLink
         public AtlasPathCalibration Calibration { get; set; } = calibration;
         public AtlasPlatformGraph Graph { get; set; } = graph;
         public int LinkRevision { get; set; } = linkRevision;
+        public (int Width, int Height)? MeasuredKnight { get; set; }
         public AtlasPathNavigator Navigation { get; } = new();
         public AtlasPathNavigator? Exploration { get; set; }
         public HashSet<(int X, int Y)> Covered { get; } = [];
@@ -120,7 +121,15 @@ public sealed class BotHackerVisit(GroundTruthLineDocument labels, AtlasPathLink
 
         var scale = new AtlasPoint(camera.PixelsPerWorldUnitX, camera.PixelsPerWorldUnitY);
         var center = new AtlasPoint(camera.CameraWorld.X * scale.X, camera.CameraWorld.Y * scale.Y);
-        var room = Room(camera.SceneName, scale, roomKey);
+        // Saved-floor routes use the first measured actor size, as in AtlasPathMap.
+        // Both actor dimensions are normalized by the viewport width. A transient
+        // change in the sprite should not move the jump takeoff or arrival radius.
+        (int Width, int Height)? knightSize = null;
+        if (objective?.SavedFloor == true && row.KnightPrediction is null && row.Features[4] > 0 &&
+            row.Features[2] is >= .006 and <= .15 && row.Features[3] is >= .014 and <= .22)
+            knightSize = (Math.Max(3, AtlasPathPoint.Round(size.Width * row.Features[2])),
+                          Math.Max(5, AtlasPathPoint.Round(size.Width * row.Features[3])));
+        var room = Room(camera.SceneName, scale, roomKey, objective?.SavedFloor == true, knightSize);
         var coverageOrigin = room.CoverageOrigin ??= center;
         var pose = new AtlasPoint(center.X - coverageOrigin.X, center.Y - coverageOrigin.Y);
         AddCoverage(room.Covered, pose, size);
@@ -233,25 +242,29 @@ public sealed class BotHackerVisit(GroundTruthLineDocument labels, AtlasPathLink
         activeRoom?.Exploration?.Interrupt();
     }
 
-    private RouteRoom Room(string scene, AtlasPoint scale, string? roomKey)
+    private RouteRoom Room(string scene, AtlasPoint scale, string? roomKey, bool savedFloor,
+        (int Width, int Height)? knightSize)
     {
         var calibration = new AtlasPathCalibration(roomKey ?? "scene/" + scene, scene, default, scale);
         var revision = links?.Revision ?? 0;
-        if (!rooms.TryGetValue(scene, out var room))
+        rooms.TryGetValue(scene, out var room);
+        var measured = savedFloor ? room?.MeasuredKnight ?? knightSize : null;
+        if (room is null)
         {
-            room = new(calibration, AuthoredAtlasGraph.Build(labels, calibration, links), revision)
+            room = new(calibration, AuthoredAtlasGraph.Build(labels, calibration, links, measuredKnight: measured), revision)
             {
+                MeasuredKnight = measured,
                 Exploration = includeThinkingRoutes ? new() : null
             };
             rooms[scene] = room;
         }
-        else if (room.Calibration != calibration || room.LinkRevision != revision)
+        else if (room.Calibration != calibration || room.LinkRevision != revision || room.MeasuredKnight != measured)
         {
             // A frame's projection can vary by a fraction of a pixel as the
             // camera moves. Retain route continuity across calibration updates.
-            room.Graph = AuthoredAtlasGraph.Build(labels, calibration, links, room.Graph);
+            room.Graph = AuthoredAtlasGraph.Build(labels, calibration, links, room.Graph, measured);
             room.Calibration = calibration;
-            if (room.LinkRevision != revision)
+            if (room.LinkRevision != revision || room.MeasuredKnight != measured)
             {
                 previous = null;
                 room.BestRemaining = null;
@@ -259,6 +272,7 @@ public sealed class BotHackerVisit(GroundTruthLineDocument labels, AtlasPathLink
                 room.Exploration?.Interrupt();
             }
             room.LinkRevision = revision;
+            room.MeasuredKnight = measured;
         }
         return room;
     }

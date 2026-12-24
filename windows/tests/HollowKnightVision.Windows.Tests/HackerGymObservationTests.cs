@@ -280,6 +280,29 @@ internal static class HackerGymObservationTests
             throw new InvalidOperationException($"Incorrect Hacker Gym feature {name}.");
     }
 
+    internal static void TestWaypointUsesFirstMeasuredKnightSize()
+    {
+        var labels = new GroundTruthLineDocument
+        {
+            Lines = [new("Tutorial_01", -20, 30, 0, GroundTruthLineKind.Positive, false)]
+        };
+        var visit = new BotHackerVisit(labels, includeThinkingRoutes: true);
+        var saved = new BotAtlasObjective("Tutorial_01", new(15, 0), SavedFloor: true);
+        var first = Frame(0, 0, 640, 360);
+        var wide = first with { Actors = first.Actors! with { Hero = first.Actors!.Hero! with { Width = 19.5 } } };
+        void Measure(ReceiverGroundTruthSample sample, int generation, int radius)
+        {
+            var time = sample.UnityRealtime;
+            var row = visit.Observe(new(640, 360), HackerFrameSynchronizer.Key(sample.UnityFrame), sample,
+                new(time, time, generation, 1, 0), default, (int)sample.UnityFrame, 5, saved);
+            if (row?.RoadHint is null || visit.ThinkingPosition?.ArrivalRadius != radius)
+                throw new InvalidOperationException("The waypoint graph must retain the first measured size until reset.");
+        }
+        Measure(wide, 1, 10);
+        Measure(Frame(1, 1, 640, 360), 1, 10);
+        Measure(Frame(2, 2, 640, 360), 2, 5);
+    }
+
     internal static void TestNineHeadWaypointActor()
     {
         var root = Directory.CreateTempSubdirectory("hkv-waypoint-gym-");
