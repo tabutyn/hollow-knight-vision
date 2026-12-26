@@ -470,6 +470,7 @@ var tests = new List<(string Name, Action Run)>
     ("native policy rejects malformed parameters even with matching file integrity", BotPolicyTests.TestNativePolicyRejectsMalformedModelParameters),
     ("native Atlas direction verification agrees in world coordinates", BotPolicyTests.TestAtlasDirectionParity),
     ("Hacker Gym uses authored geometry and preserves fixed objectives and camera gaps", HackerGymObservationTests.TestFixedRouteAndCameraDropout),
+    ("Hacker Gym sizes saved-floor routes from the first eligible Knight measurement", HackerGymObservationTests.TestWaypointUsesFirstMeasuredKnightSize),
     ("Hacker Gym scores saved floors and retargets the nine-head Traverse actor", HackerGymObservationTests.TestNineHeadWaypointActor),
     ("Game Play Gym builds a pixel-only Atlas and recovers masked Knight observations", GameplayGymVisualTests.TestVisualFootprintAndMaskedKnightRecovery),
     ("Game Play Gym coverage excludes camera corrections and unmeasured movement", GameplayGymVisualTests.TestAtlasCreditSurvivesGroundCameraRecovery),

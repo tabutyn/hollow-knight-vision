@@ -4,7 +4,8 @@ namespace HollowKnightVision.Windows.Core;
 public static class AuthoredAtlasGraph
 {
     public static AtlasPlatformGraph Build(GroundTruthLineDocument document, AtlasPathCalibration room,
-        AtlasPathLinkStore? links = null, AtlasPlatformGraph? previous = null)
+        AtlasPathLinkStore? links = null, AtlasPlatformGraph? previous = null,
+        (int Width, int Height)? measuredKnight = null)
     {
         var floors = new List<AtlasPathPlatform>();
         var walls = new List<AtlasPathWall>();
@@ -32,8 +33,8 @@ public static class AuthoredAtlasGraph
             }
         }
 
-        return new(floors, walls, AtlasPathPoint.Round(1.28 * room.Scale.Y),
-            AtlasPathPoint.Round(.5 * room.Scale.X), connections: links?.Connections(room),
+        return new(floors, walls, measuredKnight?.Height ?? AtlasPathPoint.Round(1.28 * room.Scale.Y),
+            measuredKnight?.Width ?? AtlasPathPoint.Round(.5 * room.Scale.X), connections: links?.Connections(room),
             pixelsPerWorldUnit: room.Scale, previous: previous, spikes: spikes, doors: doors);
     }
 }
