@@ -2136,6 +2136,7 @@ struct DashboardView: View {
                     try TrainingLibraryTransfer.run(importing: importing, bundle: bundle, support: support, helper: helper)
                 }.value
                 if importing {
+                    UserObjectCatalogStore.invalidateCache()
                     initialization.refresh(mode: model.gameMode)
                     refreshTrainingEligibility()
                     refreshLatestModelCandidate()

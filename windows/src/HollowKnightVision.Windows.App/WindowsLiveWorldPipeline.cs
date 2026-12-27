@@ -37,6 +37,31 @@ internal sealed record WindowsLiveWorldFrame(
     internal bool RoomIdentityIsVisual { get; init; }
     internal VisualSceneDiscontinuityTracker.Cut? DoorwayCut { get; init; }
     internal LiveWorldCaptureEvidence? WorldEvidence { get; init; }
+
+    internal static WindowsLiveWorldFrame FromTracking(BgraFrame frame, GameplaySceneMasks masks,
+        GameplayTrackingPreparation prepared, GameplayTrackedFrame tracked, FrameSignalProfile signal,
+        double wallTimestamp, double captureTimestamp, ulong generation, GroundTruthAtlasMosaic atlas)
+    {
+        var observation = tracked.Observation;
+        var pose = new AtlasPoint(observation.Telemetry.CameraX, observation.Telemetry.CameraY);
+        var exclusions = LiveAtlasTransitionMaskPolicy.Merge(masks.AtlasExclusions,
+            frame.Width, frame.Height, signal, tracked.MotionBridgeActive);
+        var composition = exclusions.Select(rect => new StencilRect(rect.X, rect.Y, rect.Width, rect.Height)).ToArray();
+        var alignment = GameplayTrackingPipeline.CreateGroundAlignmentExclusions(frame, pose,
+            frame.Width, prepared.Terrain?.Floors ?? [], masks.GroundExclusions, signal,
+            observation, tracked.MotionBridgeActive, tracked.Reference);
+        return new(frame, FrameRegionRenderer.MapFrame(frame, masks.AtlasRegions),
+            wallTimestamp, captureTimestamp, pose, frame.Width, composition, alignment, generation, tracked.RoomId,
+            atlas.PixelsPerWorldUnit, atlas.TileSize, observation.GroundVerified)
+        {
+            WalkedGround = tracked.WalkedGround,
+            WalkedCoordinateEpoch = tracked.WalkedCoordinateEpoch,
+            WalkedGroundLineage = tracked.WalkedGroundLineage,
+            RoomIdentityIsVisual = true,
+            DoorwayCut = tracked.RecentDoorwayCut,
+            WorldEvidence = tracked.WorldEvidence
+        };
+    }
 }
 
 internal readonly record struct WindowsLiveWorldFrameScope(ulong CaptureGeneration, string Room,

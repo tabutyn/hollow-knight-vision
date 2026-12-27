@@ -46,6 +46,15 @@ public readonly record struct BotPolicyAction(int Horizontal, int Aim, int Jump,
         (buttons & InputButtons.ActionZ) != 0 ? 1 : 0,
         (buttons & InputButtons.ActionX) != 0 ? 1 : 0);
 
+    internal static BotPolicyAction FromPhysicalHeads(int[] heads)
+    {
+        if (!BotTraverseActor.ValidButtons(heads)) throw new InvalidDataException("Invalid Traverse controls.");
+        var abilities = InputButtons.None;
+        for (var i = 0; i < ExtraHeads.Length; i++)
+            if (heads[i + 4] == 1) abilities |= ExtraHeads[i];
+        return new(heads[0], heads[1], heads[2], heads[3]) { AbilityButtons = abilities };
+    }
+
 }
 
 /// <summary>Verifies and evaluates the shared PPO runtime export without Python or the game.</summary>

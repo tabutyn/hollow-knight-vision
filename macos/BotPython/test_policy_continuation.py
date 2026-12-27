@@ -11,7 +11,9 @@ from stable_baselines3 import PPO
 import torch
 
 from bot_policy_continuation import gym_observations, load_parent, retain_gym_actions, save_gym_observations, playback_checkpoint
+from continue_bot_archive import copy_checkpoint_exit_path
 from hkv_bot_dataset import ACTION_SIZES, FEATURE_NAMES, HISTORY_LENGTH, SCHEMAS
+from train_hacker_gym import checkpoint_path_inputs
 
 
 class Spec(gym.Env):
@@ -22,6 +24,33 @@ class Spec(gym.Env):
 
 
 class ContinuationTests(unittest.TestCase):
+    def test_archived_continuation_keeps_the_route_with_the_same_dataset(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            dataset_digest = "a" * 64
+            source, library = root / "archive", root / "experiment"
+            run = library / "bot-v1/training-runs/continued"
+            inputs = source / "exit-path-inputs"
+            evidence = source / "exit-path-evidence"
+            inputs.mkdir(parents=True)
+            evidence.mkdir()
+            run.mkdir(parents=True)
+            objective = dict(x=192.181, y=63.408)
+            ground, connections = b'{"lines":[]}', b'{"rooms":{},"scenes":{}}'
+            (inputs / "labels.json").write_bytes(ground)
+            (inputs / "connections.json").write_bytes(connections)
+            (evidence / "clip.json").write_text(json.dumps(dict(objective=objective, rows=[{}],
+                labelsSHA256=hashlib.sha256(ground).hexdigest(), connectionsSHA256=hashlib.sha256(connections).hexdigest())))
+            self.assertEqual(copy_checkpoint_exit_path(source, run, library, dataset_digest), objective)
+            labels, links = checkpoint_path_inputs(run, list(objective.values()), dataset_digest)
+            self.assertEqual(labels.read_bytes(), ground)
+            self.assertEqual(links.read_bytes(), connections)
+            self.assertEqual((library / "world-ground-lines-v2.json").read_bytes(), ground)
+            self.assertEqual((library / "atlas-path-connections-v1.json").read_bytes(), connections)
+            self.assertEqual([path.name for path in (run / evidence.name).iterdir()], ["portable.json"])
+            with self.assertRaisesRegex(ValueError, "different expert dataset"):
+                checkpoint_path_inputs(run, list(objective.values()), "b" * 64)
+
     def test_parent_actor_and_critic_survive_reload_and_feature_migration(self):
         torch.set_num_threads(1)
         with tempfile.TemporaryDirectory() as temporary:
@@ -101,11 +130,14 @@ class ContinuationTests(unittest.TestCase):
             legacy = models.parent / 'v1'
             host = Path(temporary) / 'Windows Vision Host.exe'
             with patch('bot_policy_continuation.subprocess.check_output',
-                       side_effect=[json.dumps(str(legacy)), 'null']) as native:
+                       side_effect=[json.dumps(str(legacy)), 'null', json.dumps(str(legacy))]) as native:
                 self.assertEqual(playback_checkpoint(models, 'gameplay', native_verifier=host), legacy)
                 native.assert_called_once_with([host, '--bot-playback-checkpoint', root, 'gameplay'],
                                                encoding='utf-8', timeout=45)
                 self.assertIsNone(playback_checkpoint(models, 'gameplay', legacy, native_verifier=host))
+                self.assertEqual(playback_checkpoint(models, 'gameplay', native_verifier=host, read_only=True), legacy)
+                native.assert_called_with([host, '--bot-playback-checkpoint', root, 'gameplay', '--read-only'],
+                                          encoding='utf-8', timeout=45)
 
     def test_a_clip_update_that_reverses_the_parent_action_is_limited(self):
         import copy

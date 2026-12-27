@@ -811,6 +811,8 @@ internal static class BotPolicyTests
                 throw new InvalidOperationException("An empty store should have no model.");
 
             var first = PublishModel(Path.Combine(root, "hacker"), "bot-first", "hacker", 1);
+            if (hacker.InspectPlayback()?.Directory != first || File.Exists(Path.Combine(root, "hacker", "active.json")))
+                throw new InvalidOperationException("Checkpoint inspection must resolve the verified policy without writing a selection.");
             Expect(hacker, first);
             if (gameplay.LoadPlayback() is not null)
                 throw new InvalidOperationException("A Hacker checkpoint must never load into Game Play.");
@@ -840,6 +842,8 @@ internal static class BotPolicyTests
             PublishModel(Path.Combine(root, "hacker"), "bot-wrong-domain", "gameplay", 9);
             var corrupt = PublishModel(Path.Combine(root, "hacker"), "bot-corrupt", "hacker", 10);
             File.AppendAllText(Path.Combine(corrupt, "model.zip"), "corrupt");
+            if (reopened.InspectPlayback()?.Directory != newest || reopened.Catalog().ActiveId != "bot-first")
+                throw new InvalidOperationException("Checkpoint inspection must leave the stored rollback intact.");
             Expect(reopened, newest);
             Expect(gameplay, independent);
 

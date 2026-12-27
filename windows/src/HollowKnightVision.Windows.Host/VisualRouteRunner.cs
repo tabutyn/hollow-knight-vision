@@ -28,7 +28,7 @@ public static class VisualRouteRunner
             .ConnectWithRetryAsync(cancellation.Token).ConfigureAwait(false);
         var telemetry = new RouteTelemetryMonitor();
         var monitorTask = telemetry.RunAsync(receiver, cancellation.Token);
-        var capture = new GdiWindowCapture();
+        using var capture = new TargetWindowCapture();
         var timer = Stopwatch.StartNew();
         var samples = new List<VisualRouteSample>();
         long captureId = 0;

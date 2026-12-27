@@ -2,6 +2,39 @@ using HollowKnightVision.Windows.Core;
 
 internal static class BotVisualKnightMemoryTests
 {
+    internal static void TestWeakKnightNeedsVisibleMask()
+    {
+        const int width = 640, height = 360;
+        var pixels = new byte[width * height * 4];
+        var frame = new BgraFrame(width, height, width * 4, pixels, 1, DateTimeOffset.UnixEpoch);
+        var weak = new ObjectDetection("game.playable-knight", new(285d / width, 221d / height, 21d / width, 53d / height), .26f);
+        Paint(289, 240, 15, 15, 228);
+        Require(VisualKnightMaskConfirmation.Confirm([weak], frame) is null, "A pale silhouette without an eye must stay unconfirmed.");
+        Paint(296, 247, 3, 4, 50);
+        Require(ReferenceEquals(weak, VisualKnightMaskConfirmation.Confirm([weak], frame)),
+            "A weak box on the measured shell and eye should be confirmed without changing the detector score.");
+        Require(VisualKnightMaskConfirmation.Confirm([weak with { Confidence = .12f }], frame) is null,
+            "Pixel support must accompany a detector candidate above the weak-evidence floor.");
+        Require(VisualKnightMaskConfirmation.Confirm([weak, weak with { Confidence = .8f }], frame) is null,
+            "A strong model detection takes precedence over the fallback.");
+        var other = weak with { Box = weak.Box with { X = weak.Box.X + .2 } };
+        Paint(289 + 128, 240, 15, 15, 228);
+        Paint(296 + 128, 247, 3, 4, 50);
+        Require(VisualKnightMaskConfirmation.Confirm([weak, other], frame) is null,
+            "Two independently supported masks must leave a weak-only detection ambiguous.");
+
+        void Paint(int x, int y, int columns, int rows, byte value)
+        {
+            for (var j = y; j < y + rows; j++)
+            for (var i = x; i < x + columns; i++)
+            {
+                var pixel = (j * width + i) * 4;
+                pixels[pixel] = pixels[pixel + 1] = pixels[pixel + 2] = value;
+                pixels[pixel + 3] = 255;
+            }
+        }
+    }
+
     internal static void TestVisualPredictionUsesMeasuredMotionAndCurrentGeometry()
     {
         var memory = new BotVisualKnightMemory();

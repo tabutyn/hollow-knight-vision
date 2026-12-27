@@ -1,5 +1,5 @@
 """Exercise the paired PPO experiment without starting Hollow Knight."""
-from contextlib import redirect_stderr
+from contextlib import redirect_stderr, redirect_stdout
 import io
 import json
 import os
@@ -53,8 +53,8 @@ class PolicyComparisonTests(unittest.TestCase):
         self.run_dir = root / "bot-v1/gym/paired run"
         self.run_dir.mkdir(parents=True)
         self.output = root / "paired report"
-        if os.name == "nt":
-            self.game = root / "Game/hollow_knight.exe"
+        if comparison.USES_MANAGED_VISION_HOST:
+            self.game = root / "Game" / ("hollow_knight.exe" if os.name == "nt" else "hollow_knight.x86_64")
             managed = self.game.parent / "hollow_knight_Data/Managed"
         else:
             self.game = root / "Game.app/Contents/MacOS/hollow_knight"
@@ -70,8 +70,8 @@ class PolicyComparisonTests(unittest.TestCase):
         else:
             self.vision = root / "vision"
             self.vision.write_bytes(b"vision")
-            if os.name == "nt":
-                self.enterContext(patch.object(comparison, "windows_gym_identity", side_effect=lambda args: {
+            if comparison.USES_MANAGED_VISION_HOST:
+                self.enterContext(patch.object(comparison, "managed_gym_identity", side_effect=lambda args: {
                     "visionSource": comparison.sha(args.vision), "receiver": comparison.sha(self.receiver)}))
         self.arguments = ["--run", str(self.run_dir), "--game", str(self.game), "--vision", str(self.vision),
                           "--output", str(self.output), "--steps", "4", "--eval-seeds", "17", "18"]
@@ -158,13 +158,74 @@ class PolicyComparisonTests(unittest.TestCase):
             comparison.main(self.arguments)
         self.assertFalse(self.output.exists())
 
+    def test_copied_comparison_verifies_without_the_game_and_preserves_the_source_report(self):
+        self.make_run()
+        with patch.object(comparison, "HackerGym", return_value=PairedRoom()):
+            comparison.main(self.arguments + ["--stage", "train"])
+        files = {path: path.read_bytes() for path in self.output.rglob("*") if path.is_file()}
+        offline_args = ["--stage", "verify", "--vision", str(self.vision), "--output", str(self.output)]
+        self.game.unlink()
+        self.enterContext(patch.object(comparison, "HackerGym", side_effect=AssertionError("Started a game worker")))
+        self.enterContext(patch.object(comparison, "managed_gym_identity", side_effect=AssertionError("Probed the game runtime")))
+        self.enterContext(patch.object(comparison.PPO, "load", side_effect=AssertionError("Unpickled a transferred checkpoint")))
+        if not self.native:
+            self.enterContext(patch.object(comparison.subprocess, "run", return_value=Mock(returncode=0)))
+        with redirect_stdout(io.StringIO()) as checked:
+            comparison.main(offline_args + ["--run", str(self.run_dir)])
+        self.assertTrue(json.loads(checked.getvalue())["sourceRunVerified"])
+        shutil.rmtree(self.run_dir)
+        with redirect_stdout(io.StringIO()) as checked:
+            comparison.main(offline_args)
+        receipt = json.loads(checked.getvalue())
+        self.assertFalse(receipt["sourceRunVerified"])
+        self.assertFalse(receipt["gameLaunched"])
+        self.assertEqual(set(receipt["branches"]), {"full", "compact"})
+        self.assertEqual(receipt["comparisonSHA256"], comparison.sha(self.output / "comparison.json"))
+        self.assertEqual({path: path.read_bytes() for path in self.output.rglob("*") if path.is_file()}, files)
+
+        policy = self.output / "compact/runtime-policy.json"
+        changed = json.loads(policy.read_bytes())
+        changed["layers"][0]["weights"][0] += 1.0
+        comparison.write_json(policy, changed)
+        runtime = self.output / "compact/runtime-manifest.json"
+        runtime_metadata = json.loads(runtime.read_bytes())
+        runtime_metadata["policySHA256"] = comparison.sha(policy)
+        comparison.write_json(runtime, runtime_metadata)
+        with redirect_stderr(io.StringIO()) as error, self.assertRaises(SystemExit) as rejected:
+            comparison.main(offline_args)
+        self.assertEqual(rejected.exception.code, 1)
+        self.assertIn("actor tensors disagree", error.getvalue())
+
+    def test_paired_rollouts_keep_the_source_run_exit_objective(self):
+        self.make_run()
+        state_path = self.run_dir / "state.json"
+        state = json.loads(state_path.read_bytes())
+        objective = [192.181, 63.408]
+        state["identity"]["objective"] = dict(scene="Tutorial_01", world=objective)
+        comparison.write_json(state_path, state)
+        with patch.object(comparison, "HackerGym", return_value=PairedRoom()) as gym_worker:
+            comparison.main(self.arguments + ["--stage", "train"])
+            comparison.main(self.arguments + ["--stage", "evaluate"])
+            self.assertEqual(len(gym_worker.call_args_list), 2)
+            self.assertTrue(all(call.kwargs["exit_path_objective"] == objective for call in gym_worker.call_args_list))
+        report = self.report()
+        self.assertEqual(report.pop("exitPathObjective"), objective)
+        comparison.write_json(self.output / "comparison.json", report)
+        with patch.object(comparison, "HackerGym", return_value=PairedRoom()):
+            with self.assertRaisesRegex(ValueError, "trained with a different exit objective"):
+                comparison.main(self.arguments + ["--stage", "evaluate"])
+
     def test_cli_uses_platform_verifier_and_rejects_overlapping_seeds(self):
         args = [arg for arg in self.arguments if arg not in ("--vision", str(self.vision))]
         with patch.object(comparison, "compare") as compare:
             comparison.main(args)
-        expected = (Path(os.environ["LOCALAPPDATA"]) / "Programs/Hollow Knight Vision/HollowKnightVision.Windows.Host.exe"
-                    if os.name == "nt" else Path("/Applications/Hollow Knight Vision.app/Contents/MacOS/HollowKnightVision"))
-        self.assertEqual(compare.call_args.args[0].vision, expected)
+        if os.name == "nt":
+            expected = Path(os.environ["LOCALAPPDATA"]) / "Programs/Hollow Knight Vision/HollowKnightVision.Windows.Host.exe"
+        elif comparison.USES_MANAGED_VISION_HOST:
+            expected = Path.home() / ".local/bin/hollow-knight-vision"
+        else:
+            expected = Path("/Applications/Hollow Knight Vision.app/Contents/MacOS/HollowKnightVision")
+        self.assertEqual(compare.call_args.args[0].vision, expected.resolve())
         with redirect_stderr(io.StringIO()) as error, self.assertRaises(SystemExit) as rejected:
             comparison.main(args + ["--seed", "17"])
         self.assertEqual(rejected.exception.code, 2)

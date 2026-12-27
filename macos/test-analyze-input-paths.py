@@ -200,6 +200,37 @@ class ReplayComparisonTests(unittest.TestCase):
         self.assertIsNone(report["aggregate"])
         self.assertEqual([g["aggregate"]["runCount"] for g in report["buildGroups"]], [1, 1])
 
+    def test_completed_replays_group_by_build_and_inputs_while_preserving_outcomes(self):
+        source, run = self.fixture()
+        run["runtimeMetadata"] = {
+            "visionBuildSHA256": "linux-build", "replayInputsSHA256": "inputs-a",
+            "evaluationMode": "full-trace", "replayCompleted": "true",
+            "replayEvaluationReport": "first/evaluation.json",
+            "replayEvaluationStatus": "no-sustained-divergence",
+        }
+        other = copy.deepcopy(run)
+        other["id"] = "run-b"
+        other["runtimeMetadata"].update(replayEvaluationReport="second/evaluation.json",
+                                         replayEvaluationStatus="diverged", firstDivergence="offset 0.9")
+        report = analysis["build_report"](source, [run, other])
+        self.assertTrue(report["comparisonEligible"])
+        self.assertEqual(report["aggregate"]["runCount"], 2)
+        self.assertEqual(report["replays"][1]["runtimeMetadata"]["firstDivergence"], "offset 0.9")
+        other["runtimeMetadata"]["replayInputsSHA256"] = "inputs-b"
+        report = analysis["build_report"](source, [run, other])
+        self.assertIsNone(report["aggregate"])
+        self.assertEqual(len(report["buildGroups"]), 2)
+
+    def test_explicit_interruption_and_changed_inputs_disqualify_even_a_full_timeline(self):
+        source, run = self.fixture()
+        run["runtimeMetadata"].update(replayCompleted="false",
+                                       replayComparisonIssue="Replay inputs changed during the run.")
+        report = analysis["build_report"](source, [run])
+        self.assertFalse(report["comparisonEligible"])
+        self.assertIsNone(report["aggregate"])
+        self.assertEqual(report["replays"][0]["comparisonIssues"],
+                         ["Replay did not complete", "Replay inputs changed during the run."])
+
     def test_settling_tail_does_not_dilute_failures_in_source_window(self):
         source, run = self.fixture()
         run["duration"] = 3

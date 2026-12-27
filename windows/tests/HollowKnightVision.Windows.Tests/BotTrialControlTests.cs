@@ -30,6 +30,18 @@ internal static class BotTrialControlTests
             });
         }, pipe))
         {
+            if (OperatingSystem.IsLinux())
+            {
+                try
+                {
+                    await using var duplicate = new BotTrialControl((_, _) => Task.FromResult(new BotTrialReply(false)), pipe);
+                    throw new InvalidOperationException("A second Linux listener must not replace the live pipe.");
+                }
+                catch (IOException error)
+                {
+                    Check(error.Message.Contains("already listening", StringComparison.Ordinal), "Reject a duplicate listener.");
+                }
+            }
             using (var oversized = new NamedPipeClientStream(".", pipe, PipeDirection.InOut,
                 PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly))
             {
@@ -47,6 +59,11 @@ internal static class BotTrialControlTests
                 "Forward bounded commands and preserve command acceptance or rejection.");
             Check(commands.Select(command => command.Kind).SequenceEqual(Enum.GetValues<BotTrialCommandKind>())
                 && commands[^1].FileName == saved, "Parse exactly the supported command set and saved input filename.");
+        }
+        if (OperatingSystem.IsLinux())
+        {
+            await using var restarted = new BotTrialControl((_, _) => Task.FromResult(new BotTrialReply(true)), pipe);
+            Check((await BotTrialControl.SendAsync("status", pipe, token)).Accepted, "Release the registration when the listener closes.");
         }
         using var cancelled = new CancellationTokenSource();
         cancelled.Cancel();

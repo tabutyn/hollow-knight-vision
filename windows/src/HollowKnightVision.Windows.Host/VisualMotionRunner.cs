@@ -14,7 +14,7 @@ public static class VisualMotionRunner
             Console.Error.WriteLine("Hollow Knight window not found; visual tracking does not launch it.");
             return 3;
         }
-        var capture = new GdiWindowCapture();
+        using var capture = new TargetWindowCapture();
         var camera = new CameraAccumulator { Smoothing = 0.65 };
         var timer = Stopwatch.StartNew();
         LowResolutionMotionGrid? previous = null;

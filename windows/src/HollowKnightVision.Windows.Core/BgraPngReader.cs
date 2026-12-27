@@ -12,7 +12,10 @@ public static class BgraPngReader
     private static readonly byte[] Signature =
         [137, (byte)'P', (byte)'N', (byte)'G', 13, 10, 26, 10];
 
-    public static BgraFrame Read(string path, long captureId = 0)
+    public static BgraFrame Read(string path, long captureId = 0) =>
+        Read(path, captureId, maximumDimension: int.MaxValue, maximumBytes: int.MaxValue);
+
+    public static BgraFrame Read(string path, long captureId, int maximumDimension, int maximumBytes)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
         using var stream = new FileStream(
@@ -20,15 +23,18 @@ public static class BgraPngReader
             FileMode.Open,
             FileAccess.Read,
             FileShare.Read | FileShare.Delete);
-        return Read(stream, captureId);
+        return Read(stream, captureId, maximumDimension, maximumBytes, out _);
     }
 
     public static BgraFrame Read(Stream stream, long captureId = 0) => Read(stream, captureId, out _);
 
-    internal static BgraFrame Read(Stream stream, long captureId, out bool hasSrgbProfile)
+    internal static BgraFrame Read(Stream stream, long captureId, out bool hasSrgbProfile) =>
+        Read(stream, captureId, int.MaxValue, int.MaxValue, out hasSrgbProfile);
+
+    private static BgraFrame Read(Stream stream, long captureId, int maximumDimension, int maximumBytes, out bool hasSrgbProfile)
     {
         ArgumentNullException.ThrowIfNull(stream);
-        if (!stream.CanRead || !stream.CanSeek || stream.Length > int.MaxValue)
+        if (!stream.CanRead || !stream.CanSeek || stream.Length > maximumBytes)
         {
             throw new InvalidDataException("PNG source stream is invalid.");
         }
@@ -36,7 +42,7 @@ public static class BgraPngReader
         var encoded = new byte[checked((int)stream.Length)];
         stream.ReadExactly(encoded);
         return Decode(encoded, captureId, DateTimeOffset.UnixEpoch,
-            minimumDimension: 1, maximumDimension: int.MaxValue, out hasSrgbProfile);
+            minimumDimension: 1, maximumDimension: maximumDimension, out hasSrgbProfile);
     }
 
     internal static BgraFrame Decode(ReadOnlySpan<byte> encoded, long captureId, DateTimeOffset observedAt,

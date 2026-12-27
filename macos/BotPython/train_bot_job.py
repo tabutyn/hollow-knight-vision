@@ -10,7 +10,7 @@ import shutil
 import subprocess
 import uuid
 
-from hkv_bot_dataset import FEATURE_COUNT, FEATURE_NAMES, HELD_ATTACK_COST, HISTORY_LENGTH, SCHEMA_VERSION, SCHEMAS, collect, demonstration_controls, read_session, recover_exit_path, apply_exit_path_evidence, main as export_dataset
+from hkv_bot_dataset import ACTION_SIZES, FEATURE_COUNT, FEATURE_NAMES, HELD_ATTACK_COST, HISTORY_LENGTH, SCHEMA_VERSION, SCHEMAS, collect, demonstration_controls, read_session, recover_exit_path, apply_exit_path_evidence, main as export_dataset
 from bot_audit import inspect as inspect_archive
 from bot_training_device import add_device_argument
 from train_behavior_cloning import fighting_frames, train
@@ -21,16 +21,20 @@ from bot_policy_continuation import gym_observations, playback_checkpoint, publi
 
 
 def evaluate(model, observations, actions):
-    import numpy as np
     import torch
     model.policy.set_training_mode(False)
     with torch.no_grad():
         distribution = model.policy.get_distribution(torch.as_tensor(observations))
         prediction = distribution.get_actions(deterministic=True).cpu().numpy()
         nll = float(-distribution.log_prob(torch.as_tensor(actions)).mean())
+    return action_metrics(actions, prediction, nll)
+
+
+def action_metrics(actions, prediction, nll):
+    import numpy as np
     names = ['movement', 'aim', 'jump', 'attack']
     heads = []
-    for index, (name, size) in enumerate(zip(names, [3, 3, 2, 2])):
+    for index, (name, size) in enumerate(zip(names, ACTION_SIZES)):
         matrix = np.zeros((size, size), dtype=int)
         np.add.at(matrix, (actions[:, index], prediction[:, index]), 1)
         support = matrix.sum(axis=1)

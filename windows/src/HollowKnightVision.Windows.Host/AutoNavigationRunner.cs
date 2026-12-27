@@ -55,7 +55,7 @@ public static class AutoNavigationRunner
             var monitor = new ReceiverMonitor();
             var monitorTask = monitor.RunAsync(receiver, monitorCancellation.Token);
 
-            var capture = new GdiWindowCapture();
+            using var capture = new TargetWindowCapture();
             long frameId = 0;
             GameStartupPhase? reportedPhase = null;
             try
@@ -197,7 +197,7 @@ public static class AutoNavigationRunner
         return pulse(button, InputPulse, cancellationToken);
     }
 
-    internal readonly record struct StartupStencilEvidence(
+    public readonly record struct StartupStencilEvidence(
         MenuStencilResult? Menu,
         HudStencilResult? Hud);
 
@@ -321,10 +321,29 @@ public static class AutoNavigationRunner
         }
     }
 
-    internal static Func<BgraFrame, StartupStencilEvidence> CreateGymStencilSource(string supportRoot) =>
+    public static Func<BgraFrame, StartupStencilEvidence> CreateGymStencilSource(string supportRoot) =>
         LiveStartupStencilEvidenceProvider.CreateDefault(supportRoot, allowFallback: false, allowCalibrationWrites: false).Observe;
 
-    internal static IEnumerable<string> GymStencilInputs(string supportRoot) =>
+    public static Func<BgraFrame, StartupStencilEvidence> CreateThinkingStencilSource(string supportRoot) =>
+        LiveStartupStencilEvidenceProvider.CreateDefault(supportRoot, allowCalibrationWrites: false).Observe;
+
+    public static Func<BgraFrame, StartupStencilEvidence> CreateBotDemoStencilSource(string supportRoot)
+    {
+        var provider = LiveStartupStencilEvidenceProvider.CreateDefault(supportRoot,
+            allowFallback: false, allowCalibrationWrites: false);
+        var missing = new[] { "main-title", "select-profile", "clear-save" }
+            .Where(context => !provider.Catalog.Scenes.Any(scene => scene.ContextIdentifier == context))
+            .Select(LabelingContractCatalog.ContextName).ToList();
+        if (!provider.HasHud) missing.Add("Gameplay HUD");
+        if (missing.Count > 0)
+            throw new InvalidOperationException($"Complete the stencil references for {string.Join(", ", missing)} before starting a fresh trial.");
+        return provider.Observe;
+    }
+
+    public static HudStencilTemplate? ReadHudStencil(string supportRoot) =>
+        LiveStartupStencilEvidenceProvider.ReadHudStencil(supportRoot);
+
+    public static IEnumerable<string> GymStencilInputs(string supportRoot) =>
         LiveStartupStencilEvidenceProvider.StencilInputs(supportRoot);
 
     internal sealed class LiveStartupStencilEvidenceProvider : IStartupStencilEvidenceProvider
@@ -337,17 +356,19 @@ public static class AutoNavigationRunner
             MenuStencilCatalog catalog,
             MenuStencilTracker menu,
             HudStencilTracker hud,
-            bool allowGeometryFallback,
+            bool allowGeometryFallback, bool hasHud,
             string diagnostic)
         {
             Catalog = catalog;
             this.menu = menu;
             this.hud = hud;
             this.allowGeometryFallback = allowGeometryFallback;
+            HasHud = hasHud;
             Diagnostic = diagnostic;
         }
 
         internal string Diagnostic { get; }
+        internal bool HasHud { get; }
         internal MenuStencilCatalog Catalog { get; }
         internal static string DefaultSupportRoot => Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "HollowKnightVision");
@@ -357,7 +378,7 @@ public static class AutoNavigationRunner
         {
             supportRoot ??= DefaultSupportRoot;
             var examplesRoot = Path.Combine(supportRoot, "labeling-v1", "examples");
-            var examples = LoadExamples(examplesRoot);
+            var examples = LoadExamples(examplesRoot, persistMigrations: allowCalibrationWrites);
             var calibrationPath = MenuStencilCalibration.WritablePath(examplesRoot);
             var calibration = new MenuSelectorCalibrationTracker(
                 calibrationPath,
@@ -399,15 +420,17 @@ public static class AutoNavigationRunner
             }
 
             var language = LoadLanguage(supportRoot);
-            var capturedHud = CapturedHud(examples, language);
+            var calibratedHud = CalibratedHud(supportRoot);
+            var hudTemplate = calibratedHud ?? CapturedHud(examples, language);
             var allowGeometryFallback = allowFallback && catalog.Scenes.Count == 0;
+            var hudSource = calibratedHud is not null ? "calibrated" : hudTemplate is not null ? "captured" : "unavailable";
             var diagnostic = FormattableString.Invariant(
-                $"menu-scenes={catalog.Scenes.Count}; title-fallback={(allowGeometryFallback ? "geometry" : "disabled")}; hud={(capturedHud is not null ? "captured" : "unavailable")}; language={language}");
+                $"menu-scenes={catalog.Scenes.Count}; title-fallback={(allowGeometryFallback ? "geometry" : "disabled")}; hud={hudSource}; language={language}");
             return new(
                 catalog,
                 new MenuStencilTracker(catalog, minimumSearchInterval: .1, calibration),
-                new HudStencilTracker(capturedHud),
-                allowGeometryFallback,
+                new HudStencilTracker(hudTemplate),
+                allowGeometryFallback, hudTemplate is not null,
                 diagnostic);
         }
 
@@ -432,6 +455,7 @@ public static class AutoNavigationRunner
                 }
             }
             foreach (var path in new[] { MenuStencilCalibration.WritablePath(examplesRoot),
+                Path.Combine(supportRoot, HudStencilTemplate.Filename),
                 Path.Combine(supportRoot, "initialization-language-v1.txt") })
             {
                 if (File.Exists(path)) yield return path;
@@ -630,11 +654,12 @@ public static class AutoNavigationRunner
         private static readonly TitleRect ProfileNumberOne = new(92.8, 88.2, 51.2, 46.8);
         private static readonly TitleRect ProfileRight = new(409.6, 88.2, 57.6, 46.8);
 
-        private static IReadOnlyList<SavedLabelingExample> LoadExamples(string examplesRoot)
+        private static IReadOnlyList<SavedLabelingExample> LoadExamples(string examplesRoot, bool persistMigrations = false)
         {
             try
             {
-                return new LabelingExampleStore(examplesRoot).Load();
+                var store = new LabelingExampleStore(examplesRoot);
+                return persistMigrations ? store.Load() : store.Inspect();
             }
             catch (Exception error) when (error is IOException
                 or UnauthorizedAccessException
@@ -658,6 +683,26 @@ public static class AutoNavigationRunner
                 or UnauthorizedAccessException)
             {
                 return "en";
+            }
+        }
+
+        internal static HudStencilTemplate? ReadHudStencil(string supportRoot) =>
+            CalibratedHud(supportRoot) ??
+            CapturedHud(LoadExamples(Path.Combine(supportRoot, "labeling-v1", "examples")), LoadLanguage(supportRoot));
+
+        private static HudStencilTemplate? CalibratedHud(string supportRoot)
+        {
+            var path = Path.Combine(supportRoot, HudStencilTemplate.Filename);
+            if (!File.Exists(path)) return null;
+            try
+            {
+                using var file = File.OpenRead(path);
+                var template = JsonSerializer.Deserialize<HudStencilTemplate>(file, new JsonSerializerOptions(JsonSerializerDefaults.Web));
+                return template?.IsValid == true ? template : null;
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException)
+            {
+                return null;
             }
         }
 

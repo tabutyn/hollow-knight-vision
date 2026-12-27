@@ -31,7 +31,7 @@ public sealed record HackerAtlasArchivedRoom(
     string SceneName,
     AtlasPoint Position,
     AtlasPoint CameraAnchor,
-    HackerTerrainProjection TerrainProjection,
+    HackerTerrainProjection? TerrainProjection,
     StencilRect ContentBounds,
     IReadOnlyList<HackerAtlasArchivedTile> Tiles);
 
@@ -41,6 +41,7 @@ public sealed record HackerAtlasArchivedTile(AtlasTileCoordinate Coordinate, Bgr
 public sealed class HackerAtlasArchiveStore(string root)
 {
     private const int Version = 1;
+    private const int UncalibratedRoomVersion = 2;
     private const int TileSize = LiveTiledAtlas.TileSize;
     private const int TileStride = TileSize * BgraFrame.BytesPerPixel;
     private const int TileBytes = TileStride * TileSize;
@@ -59,7 +60,7 @@ public sealed class HackerAtlasArchiveStore(string root)
         string SceneName,
         AtlasPoint Position,
         [property: JsonRequired] AtlasPoint CameraAnchor,
-        HackerTerrainProjection TerrainProjection,
+        HackerTerrainProjection? TerrainProjection,
         StencilRect ContentBounds,
         AtlasTileCoordinate[] Tiles);
 
@@ -84,44 +85,82 @@ public sealed class HackerAtlasArchiveStore(string root)
         var world = namedStates.WorldPath(state);
         if (SaveProfileAtlas.Read(world) != state.Profile)
             throw new InvalidDataException("The archived Hacker Atlas belongs to a different playthrough.");
-        return ReadArchive(Path.Combine(world, NamedArchiveFilename), state.Profile);
+        return ReadArchive(Path.Combine(world, NamedArchiveFilename), state.Profile).Archive;
     }
 
     public void DeleteState(AtlasSavedState state) => namedStates.Delete(state);
 
     public HackerAtlasArchive? Read(SaveProfileAtlas? profile)
     {
-        try { return ReadArchive(ArchivePath(profile), profile); }
+        try { return ReadArchive(ArchivePath(profile), profile).Archive; }
         catch (FileNotFoundException) { return null; }
         catch (DirectoryNotFoundException) { return null; }
     }
 
+    public (HackerAtlasArchive Archive, SaveProfileAtlas? Profile)? ReadActive()
+    {
+        try { return ReadArchive(ArchivePath(profile: null), profile: null, useEmbeddedProfile: true); }
+        catch (FileNotFoundException) { return null; }
+        catch (DirectoryNotFoundException) { return null; }
+    }
+
+    public void WriteActive(HackerAtlasArchive archive, SaveProfileAtlas? profile) =>
+        WriteArchive(ArchivePath(profile: null), profile, archive);
+
+    public static (HackerAtlasArchive Archive, SaveProfileAtlas? Profile) OpenFile(string path, CancellationToken token = default)
+    {
+        if (MacHackerAtlasArchive.ManifestPath(path) is { } macManifest)
+            return MacHackerAtlasArchive.Read(macManifest, token);
+        return ReadArchive(path, profile: null, useEmbeddedProfile: true, allowMac: true, token: token);
+    }
+
+    public static void SaveFile(string path, HackerAtlasArchive archive, SaveProfileAtlas? profile = null) =>
+        WriteArchive(Path.GetFullPath(path), profile, archive, overwrite: false);
+
+    public static void SaveMacState(string path, HackerAtlasArchive archive, SaveProfileAtlas? profile = null,
+        CancellationToken token = default) => MacHackerAtlasArchive.WriteState(path, archive, profile, token);
+
     internal static IReadOnlyList<(AtlasPathCalibration Calibration, int TileCount)> ReadRoadRooms(string path)
     {
+        if (MacHackerAtlasArchive.ManifestPath(path) is { } macManifest)
+            return RoadRooms(MacHackerAtlasArchive.Read(macManifest, CancellationToken.None).Archive);
         var isNamedState = Directory.Exists(path);
         var archive = isNamedState ? Path.Combine(path, NamedArchiveFilename) : path;
         using var stream = File.OpenRead(archive);
         using var zip = new ZipArchive(stream, ZipArchiveMode.Read);
         var entries = zip.Entries.ToLookup(entry => entry.FullName, StringComparer.Ordinal);
+        if (!entries.Contains("atlas.json") && MacHackerAtlasArchive.FindManifest(zip) is { } zippedMac)
+            return RoadRooms(MacHackerAtlasArchive.Read(zip, zippedMac, CancellationToken.None).Archive);
         var manifest = ReadManifest(entries);
         Validate(manifest, isNamedState ? SaveProfileAtlas.Read(path) : manifest.Profile);
         var rooms = new List<(AtlasPathCalibration, int)>(manifest.Rooms.Length);
         foreach (var room in manifest.Rooms.Where(room => room.Tiles.Length > 0))
         {
             foreach (var coordinate in room.Tiles) _ = ReadTile(entries, room.Id, coordinate);
-            rooms.Add((new(room.Id.ToString("D").ToUpperInvariant(), room.SceneName, default,
-                room.TerrainProjection.PixelsPerWorldUnit), room.Tiles.Length));
+            if (room.TerrainProjection is { } projection)
+                rooms.Add((new(room.Id.ToString("D").ToUpperInvariant(), room.SceneName, default,
+                    projection.PixelsPerWorldUnit), room.Tiles.Length));
         }
         return rooms;
+
+        static IReadOnlyList<(AtlasPathCalibration Calibration, int TileCount)> RoadRooms(HackerAtlasArchive archive) =>
+            archive.Rooms.Where(room => room.TerrainProjection is not null)
+                .Select(room => (new AtlasPathCalibration(room.Id.ToString("D").ToUpperInvariant(), room.SceneName,
+                    default, room.TerrainProjection!.PixelsPerWorldUnit), room.Tiles.Count)).ToArray();
     }
 
-    private static HackerAtlasArchive ReadArchive(string path, SaveProfileAtlas? profile)
+    private static (HackerAtlasArchive Archive, SaveProfileAtlas? Profile) ReadArchive(
+        string path, SaveProfileAtlas? profile, bool useEmbeddedProfile = false, bool allowMac = false,
+        CancellationToken token = default)
     {
         using var stream = File.OpenRead(path);
         using (var zip = new ZipArchive(stream, ZipArchiveMode.Read))
         {
             var entries = zip.Entries.ToLookup(entry => entry.FullName, StringComparer.Ordinal);
+            if (allowMac && !entries.Contains("atlas.json") && MacHackerAtlasArchive.FindManifest(zip) is { } zippedMac)
+                return MacHackerAtlasArchive.Read(zip, zippedMac, token);
             var manifest = ReadManifest(entries);
+            if (useEmbeddedProfile) profile = manifest.Profile;
             Validate(manifest, profile);
 
             var rooms = new List<HackerAtlasArchivedRoom>(manifest.Rooms.Length);
@@ -130,6 +169,7 @@ public sealed class HackerAtlasArchiveStore(string root)
                 var tiles = new List<HackerAtlasArchivedTile>(room.Tiles.Length);
                 foreach (var coordinate in room.Tiles)
                 {
+                    token.ThrowIfCancellationRequested();
                     var entry = ReadTile(entries, room.Id, coordinate);
                     var pixels = new byte[TileBytes];
                     using var tile = entry.Open();
@@ -142,8 +182,8 @@ public sealed class HackerAtlasArchiveStore(string root)
                 rooms.Add(new(room.Id, room.SceneName, room.Position, room.CameraAnchor, room.TerrainProjection, room.ContentBounds, tiles));
             }
             // Older Windows versions could save a room before the first tile arrived.
-            return new HackerAtlasArchive(rooms, manifest.Connections, manifest.RoomOffsets ?? new(),
-                manifest.RegistrationCount, manifest.CreatedAt).RetainRoomsWithPixels();
+            return (new HackerAtlasArchive(rooms, manifest.Connections, manifest.RoomOffsets ?? new(),
+                manifest.RegistrationCount, manifest.CreatedAt).RetainRoomsWithPixels(), profile);
         }
     }
 
@@ -159,14 +199,20 @@ public sealed class HackerAtlasArchiveStore(string root)
         return backup;
     }
 
-    private static void WriteArchive(string destination, SaveProfileAtlas? profile, HackerAtlasArchive archive)
-    {
-        var manifest = new Manifest(Version, profile,
+    internal static void ValidatePortableArchive(HackerAtlasArchive archive, SaveProfileAtlas? profile) =>
+        Validate(Describe(archive, profile), profile);
+
+    private static Manifest Describe(HackerAtlasArchive archive, SaveProfileAtlas? profile) =>
+        new(archive.Rooms.Any(room => room.TerrainProjection is null) ? UncalibratedRoomVersion : Version, profile,
             archive.Rooms.Select(room => new Room(room.Id, room.SceneName, room.Position, room.CameraAnchor,
                 room.TerrainProjection, room.ContentBounds, room.Tiles.Select(tile => tile.Coordinate).ToArray())).ToArray(),
             archive.Connections.ToArray(),
             new Dictionary<string, AtlasPoint>(archive.RoomOffsets, StringComparer.Ordinal),
             archive.RegistrationCount, archive.CreatedAt);
+
+    private static void WriteArchive(string destination, SaveProfileAtlas? profile, HackerAtlasArchive archive, bool overwrite = true)
+    {
+        var manifest = Describe(archive, profile);
         Validate(manifest, profile);
         if (manifest.Rooms.Any(room => room.Tiles.Length == 0))
             throw new InvalidDataException("A Hacker Atlas archive cannot save a room without registered tiles.");
@@ -191,7 +237,7 @@ public sealed class HackerAtlasArchiveStore(string root)
                 }
                 stream.Flush(flushToDisk: true);
             }
-            File.Move(staging, destination, overwrite: true);
+            File.Move(staging, destination, overwrite);
         }
         finally
         {
@@ -236,7 +282,8 @@ public sealed class HackerAtlasArchiveStore(string root)
 
     private static void Validate(Manifest manifest, SaveProfileAtlas? profile)
     {
-        if (manifest.Version != Version || manifest.Profile != profile || profile is { IsValid: false } || manifest.RegistrationCount < 0
+        if (manifest.Version is not (Version or UncalibratedRoomVersion) || manifest.Profile != profile
+            || profile is { IsValid: false } || manifest.RegistrationCount < 0
             || manifest.Rooms is null || manifest.Connections is null)
             throw new InvalidDataException("Invalid Hacker Atlas manifest or save profile.");
 
@@ -246,7 +293,8 @@ public sealed class HackerAtlasArchiveStore(string root)
         {
             if (room is null || room.Id == Guid.Empty || !roomIds.Add(room.Id)
                 || string.IsNullOrWhiteSpace(room.SceneName) || !sceneNames.Add(room.SceneName)
-                || !Finite(room.Position) || !Finite(room.CameraAnchor) || room.TerrainProjection is not { IsValid: true }
+                || !Finite(room.Position) || !Finite(room.CameraAnchor)
+                || (room.TerrainProjection is null ? manifest.Version == Version : !room.TerrainProjection.IsValid)
                 || !room.ContentBounds.IsFinite || room.ContentBounds.Width < 0 || room.ContentBounds.Height < 0
                 || room.Tiles is null || room.Tiles.Distinct().Count() != room.Tiles.Length
                 || room.Tiles.Any(tile => !ValidCoordinate(tile.X) || !ValidCoordinate(tile.Y)))

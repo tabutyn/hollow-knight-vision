@@ -95,6 +95,7 @@ internal static class BotEvaluationTests
         recorder.RecordControls(InputButtons.Left, 1.17);
         var input = new VisualReplayGroundInput(1.1, Generation, WindowsMovementButtons: InputButtons.Right);
         recorder.RecordFrame(image, new(1.1, 1.12, Generation, 1, 0), row, scene, detected, audited, input, 43);
+        recorder.RecordDecision(row, InputButtons.Left, InputButtons.ActionX, scene, queued: false);
         recorder.RecordFrame(image, new(1.1, 1.12, Generation, 1, 0), row, scene, detected, audited, null, 43);
         recorder.RecordFrame(image, new(1.2, 1.22, Generation + 1, 1, 0), null, scene, detected, audited, null, 44);
         recorder.RecordFrame(image, new(1.2, 1.22, Generation, 1, 0), row with { CaptureTimestamp = 1.2, TerrainSource = "wrong" },
@@ -143,6 +144,20 @@ internal static class BotEvaluationTests
             && audits[1].GetProperty("authored").GetArrayLength() == 0
             && audits[2].GetProperty("authored").GetArrayLength() == 0,
             "An unlabelled room must be distinguishable from a labelled room with no reference floor in view.");
+
+        var timeline = BotClipTimeline.OpenEvaluation(BotEvaluationArchive.Open(directory));
+        Check(timeline.UsesSourceFrames && timeline.Count == 3 && timeline.Overlay(0) is not null
+            && timeline.Overlay(1) is null && timeline.Decision(1) is null
+            && timeline.Decision(0) is { Action: InputButtons.Left, Previous: InputButtons.ActionX, Queued: false }
+            && timeline.HeldButtons(0) == InputButtons.None && timeline.HeldButtons(1) == InputButtons.Right,
+            "Evaluation review must match observations and decisions exactly and keep them distinct from sent inputs.");
+        var decisions = Path.Combine(directory, "decision-trace.jsonl");
+        File.Delete(decisions);
+        File.WriteAllBytes(Path.Combine(directory, "manifest.json"), JsonSerializer.SerializeToUtf8Bytes(
+            manifest with { Status = "interrupted", ExpertDemonstration = null }, Json));
+        var legacy = BotClipTimeline.OpenEvaluation(BotEvaluationArchive.Open(directory));
+        Check(legacy is { UsesSourceFrames: true, Count: 3 } && legacy.Overlay(0) is not null && legacy.Decision(0) is null,
+            "Interrupted evaluations from before the decision trace must remain reviewable.");
     }
 
     internal static void TestEmptyAndFailedEvaluationsDoNotPublish()

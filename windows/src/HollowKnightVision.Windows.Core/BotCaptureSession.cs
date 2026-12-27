@@ -89,6 +89,7 @@ public sealed class BotCaptureSession
     private readonly string staging;
     private readonly string gameMode;
     private readonly string detector;
+    private readonly string nativeInputSource;
     private readonly Guid? replay;
     private readonly string? replayRoot;
     private readonly long generation;
@@ -116,7 +117,7 @@ public sealed class BotCaptureSession
 
     public BotCaptureSession(string root, string mode, string detectorVersion, long generation, double startedAt,
         GroundTruthLineDocument authored, Guid? replayId = null, bool paired = false, string? replayRoot = null,
-        AtlasPathLinkStore? hackerPathLinks = null, Func<double>? observationClock = null)
+        AtlasPathLinkStore? hackerPathLinks = null, Func<double>? observationClock = null, string nativeInputSource = "native-posted")
     {
         if (!double.IsFinite(startedAt) || startedAt < 0) throw new ArgumentOutOfRangeException(nameof(startedAt));
         if (paired && replayId is null) throw new ArgumentException("Paired observations require the matching input path.");
@@ -125,6 +126,7 @@ public sealed class BotCaptureSession
         this.generation = generation;
         gameMode = mode;
         detector = detectorVersion;
+        this.nativeInputSource = nativeInputSource;
         replay = replayId;
         this.replayRoot = replayRoot is null ? null : Path.GetFullPath(replayRoot);
         Authored = authored.Clone();
@@ -235,7 +237,7 @@ public sealed class BotCaptureSession
                 var other = eligible.FirstOrDefault(item => item.Id != clip.Id);
                 var manifest = new BotCaptureManifest(BotRecordingContract.SchemaVersion,
                     clip.Id, created, StartedAt, gameMode, clip.Domain == "hacker" ? "receiver-actors-v1" : detector,
-                    replay is null ? "native-posted" : "receiver-sent", "completed",
+                    replay is null ? nativeInputSource : "receiver-sent", "completed",
                     stoppedAt - StartedAt, clip.Count, clip.UsableCount, events.Length, clip.ImageCount, clip.Domain,
                     replay, other?.Id)
                 {
@@ -329,11 +331,15 @@ public sealed class BotCaptureSession
         ReadReviewEvidence(folder, cancellationToken, requireImage: true).Observations.Select(item => item.Frame).ToArray();
 
     internal static (BotCaptureManifest Manifest, IReadOnlyList<ReviewObservation> Observations, IReadOnlyList<BotCaptureInput> Inputs) ReadReviewEvidence(
-        string folder, CancellationToken cancellationToken, bool requireImage = false, string? replayRoot = null)
+        string folder, CancellationToken cancellationToken, bool requireImage = false, string? replayRoot = null,
+        bool reviewEvaluation = false)
     {
         var manifest = JsonSerializer.Deserialize<BotCaptureManifest>(File.ReadAllBytes(Path.Combine(folder, "manifest.json")), Json)
             ?? throw new InvalidDataException("The capture has no manifest.");
-        if (manifest is not { Status: "completed", SchemaVersion: 1 or BotRecordingContract.SchemaVersion }) return (manifest, [], []);
+        if (manifest.SchemaVersion is not (1 or BotRecordingContract.SchemaVersion)
+            || manifest.Status != "completed" && !(reviewEvaluation && manifest.Status == "interrupted"
+                && manifest.ExpertDemonstration != true))
+            return (manifest, [], []);
         var frames = new List<ReviewObservation>();
         var observations = new List<BotCaptureObservation>();
         var inputs = new List<BotCaptureInput>();

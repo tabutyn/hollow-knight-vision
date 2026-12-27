@@ -29,7 +29,12 @@ public static class BotClipDeletion
 
     private static void DeleteOwnedClip(string library, string replayRoot, BotCaptureManifest selected)
     {
-        var clip = Path.Combine(library, BotCaptureSession.DirectoryName(selected.Id));
+        var nameOnDisk = BotCaptureSession.DirectoryName(selected.Id);
+        var matches = Directory.EnumerateFileSystemEntries(library)
+            .Where(path => string.Equals(Path.GetFileName(path), nameOnDisk, StringComparison.OrdinalIgnoreCase))
+            .Take(2).ToArray();
+        if (matches.Length != 1) throw new InvalidDataException("The demonstration is missing or its folder name is ambiguous.");
+        var clip = matches[0];
         EnsureOwnedEntry(clip, directory: true);
         var current = ReadManifest(clip);
         if (current is not { Status: "completed", SchemaVersion: 1 or BotRecordingContract.SchemaVersion }

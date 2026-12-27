@@ -89,14 +89,26 @@ def cold_start_inputs(observations):
     return batch.reshape(-1, HISTORY_LENGTH * FEATURE_COUNT)
 
 
+def first_actor_layer(policy):
+    hidden = policy.mlp_extractor.policy_net
+    return hidden[0] if len(hidden) else policy.action_net
+
+
 def fit_start_weights(model, x, y, training, validation, max_change=None):
     """Fit the newest frame's reset-flag weights on human starts. Continuous inputs have a zero in this column."""
     import torch
+    from bot_projected_ppo import ColumnExtractor
 
     if not len(training) or not len(validation):
         return None
-    layer = model.policy.mlp_extractor.policy_net[0]
+    layer = first_actor_layer(model.policy)
     reset_column = x.shape[1] - FEATURE_COUNT + 8
+    extractor = model.policy.pi_features_extractor
+    if isinstance(extractor, ColumnExtractor):
+        projected = (extractor.indices == reset_column).nonzero()
+        if projected.numel() == 0:
+            return None
+        reset_column = projected.item()
     delta = torch.zeros_like(layer.bias, requires_grad=True)
     optimizer = torch.optim.Adam([delta], lr=0.015)
     train_x, valid_x = cold_start_inputs(x[training]), cold_start_inputs(x[validation])
@@ -130,13 +142,15 @@ def fit_start_weights(model, x, y, training, validation, max_change=None):
 
 
 def train(dataset_path, output, *, epochs=20, batch_size=128, seed=42, name=None, validation_session_ids=None,
-          action_history_dropout=0.5, recovery_session=None, parent=None, gym_states=None, gym_routes=None, device=None):
+          action_history_dropout=0.5, recovery_session=None, parent=None, gym_states=None, gym_routes=None, device=None,
+          parent_loader=load_parent):
     import copy
     import gymnasium as gym
     import numpy as np
     import stable_baselines3
     from stable_baselines3 import PPO
     import torch
+    from bot_projected_ppo import ColumnExtractor
 
     if epochs < 1 or batch_size < 1:
         raise ValueError("epochs and batch size must be positive")
@@ -240,7 +254,7 @@ def train(dataset_path, output, *, epochs=20, batch_size=128, seed=42, name=None
     torch.manual_seed(seed)
     def build_model(on_device):
         if parent is not None:
-            return load_parent(parent, ObservationSpec(), device=on_device)
+            return parent_loader(parent, ObservationSpec(), device=on_device)
         model = PPO("MlpPolicy", ObservationSpec(), seed=seed, device=on_device, learning_rate=3e-4,
                     n_steps=128, batch_size=64, policy_kwargs={"net_arch": {"pi": [128, 128], "vf": [128, 128]}})
         return model, {}
@@ -453,7 +467,11 @@ def train(dataset_path, output, *, epochs=20, batch_size=128, seed=42, name=None
                 subset = torch.as_tensor(mask) & (expected[:, 3] == button)
                 if subset.any():
                     final_validation[f"{context}_{label}_recall"] = float((final_buttons[subset, 3] == button).float().mean())
-        best.policy.mlp_extractor.policy_net[0].weight.mul_(torch.from_numpy(input_scale))
+        folded_scale = torch.from_numpy(input_scale)
+        extractor = best.policy.pi_features_extractor
+        if isinstance(extractor, ColumnExtractor):
+            folded_scale = folded_scale.index_select(0, extractor.indices)
+        first_actor_layer(best.policy).weight.mul_(folded_scale)
     best.save(output / "model.zip")
     model_manifest = {
         "schemaVersion": SCHEMA_VERSION, "stage": "demonstration-fine-tuning" if parent else "behavior-cloning", "actionSource": "general-policy",

@@ -5,6 +5,7 @@ namespace HollowKnightVision.Windows.Core;
 public sealed record BotVisualGymReading(BotCaptureObservation? Observation, IReadOnlyList<string> Issues, float? KnightConfidence)
 {
     public BotVisualCameraDiagnostic? Camera { get; init; }
+    public VisualReplayGroundInput? GroundInput { get; init; }
     public bool? WeakKnightCorrection => Observation?.KnightPrediction?.UsedWeakDetection;
 }
 
@@ -41,12 +42,14 @@ public sealed class BotVisualGymObservationSource
     private LiveDoorwayTransition? recentDoorway;
 
     public BotVisualGymReading Observe(BgraFrame frame, double time, InputButtons controls,
-        Func<BgraFrame, IReadOnlyList<ObjectDetection>> detect, HudStencilResult? hud, MenuStencilResult? menu = null)
+        Func<BgraFrame, IReadOnlyList<ObjectDetection>> detect, HudStencilResult? hud, MenuStencilResult? menu = null,
+        Func<double>? observationClock = null, ulong? auditGeneration = null)
     {
         var recentJump = jumpContact.Observe((controls & InputButtons.ActionZ) != 0, time);
         var signal = FrameRegionRenderer.SignalProfile(frame);
         var frameTime = (frame.ObservedAt - DateTimeOffset.UnixEpoch).TotalSeconds;
         var observations = LiveObjectDetectionSnapshot.Empty;
+        ObjectDetection? confirmedKnight = null;
         var presentation = status.Observe(menu, hud, time, inferObjects: signal.HasGameplaySignal ? Infer : null);
         var admitted = admission.Observe(signal, presentation.Status?.IsGameplay == true, Generation);
         var masks = GameplaySceneMasks.Create(frame, observations, hud, Generation);
@@ -59,6 +62,7 @@ public sealed class BotVisualGymObservationSource
         var confidence = observations.MeasuredBatch?.Detections.Where(item =>
             LabelingClassIdentity.CanonicalIdentifier(item.ClassIdentifier) == LiveObjectDetectionPostprocessor.Knight)
             .Select(item => (float?)item.Confidence).Max();
+        if (confirmedKnight is not null) confidence = confirmedKnight.Confidence;
         if (admitted.ResetMotionReference)
         {
             motion.Reset();
@@ -178,16 +182,20 @@ public sealed class BotVisualGymObservationSource
             coverage.WalkedForPolicy(localWalk, lineage), contactCamera,
             frame.Width, frame.Height, contactKnight);
 
-        var timing = new BotCaptureTiming(time, time, Generation, chart, roomState.Revision);
+        var timing = new BotCaptureTiming(time, observationClock?.Invoke() ?? time, Generation, chart, roomState.Revision);
         var row = BotObservationBuilder.Gameplay(frame, timing, observations.MeasuredBatch, floors, terrain.Walls,
             terrainAnalyzed: true, placement, hud, contact.MeasuredFoot, controls,
             visualDoors: coverage.ProjectDoors(measuredGround || continuesScenery ? terrainCamera : null, size),
             supportingFloors: analysis.Floors, masks: masks);
+        if (confirmedKnight is not null && row.KnightSource == "visual")
+            row = row with { BestKnightConfidence = confirmedKnight.Confidence };
         row = knightMemory.Resolve(row, BotPolicyAction.FromButtons(controls), observations.MeasuredBatch, walkedEpoch);
         row = blockade.AddAtlasEvidence(row, coverage.BlockadeProjection(lineage, time), contactCamera, frame.Width, lineage, walkedEpoch);
         row = row with { AtlasView = coverage.PolicyView(terrainCamera, size, row.MeasuredHealth) };
         return new(row, row.Issues, confidence)
         {
+            GroundInput = auditGeneration is { } generation
+                ? VisualReplayGroundInput.FromTracking(time, generation, frame.Height, masks, controls, recentJump) : null,
             Camera = new(observed.Source, observed.GroundVerified, observed.AllowsAtlasWrite || continuesScenery, cameraReferences.Count,
                 observed.GroundSupport, observed.GroundTracking.GlobalFeatureCount, observed.GroundTracking.GlobalMatchCount)
             { AtlasPlacementPending = coverage.PlacementPending }
@@ -195,7 +203,17 @@ public sealed class BotVisualGymObservationSource
 
         IReadOnlyList<ObjectDetection> Infer()
         {
-            objects.Accept(detect(frame), frame, Generation);
+            var detections = detect(frame);
+            if (OperatingSystem.IsLinux()) confirmedKnight = VisualKnightMaskConfirmation.Confirm(detections, frame);
+            if (confirmedKnight is null) objects.Accept(detections, frame, Generation);
+            else
+            {
+                // Preserve the original detector score for review. Use the
+                // existing measured-presence floor in the policy features.
+                var measured = detections.Select(item => ReferenceEquals(item, confirmedKnight)
+                    ? item with { Confidence = .5f } : item).ToArray();
+                objects.AcceptRefinement(detections, LiveObjectPixelRefiner.Refine(measured, frame, .12, false), frame, Generation);
+            }
             observations = objects.Snapshot(Generation, frameTime);
             return observations.MeasuredBatch!.Detections;
         }

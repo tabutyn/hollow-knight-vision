@@ -188,6 +188,7 @@ var tests = new List<(string Name, Action Run)>
     ("recorded path fallback sizing preserves narrow platform gaps", BotRecordedAtlasPathTests.TestFallbackKnightSizeKeepsTheOriginalGap),
     ("recorded route reader accepts legacy captures and checks counts", BotRecordedAtlasPathTests.TestRecordedPathReaderSupportsLegacyFeaturesAndChecksCountsWithoutChangingFiles),
     ("native route commands require exact archive frame identity", GameStartupCliTailParityTests.TestRecordedPathCommandsUseArchiveFixtures),
+    ("weak visual Knight acquisition requires a unique visible mask", BotVisualKnightMemoryTests.TestWeakKnightNeedsVisibleMask),
     ("visual Knight memory uses measured motion and current geometry", BotVisualKnightMemoryTests.TestVisualPredictionUsesMeasuredMotionAndCurrentGeometry),
     ("weak cues cannot renew visual Knight memory across rooms", BotVisualKnightMemoryTests.TestWeakCueNeverRenewsTrackAndRoomChangeClearsIt),
     ("a visual jump cue must match the source batch and capture age", BotVisualKnightMemoryTests.TestWeakJumpCueUsesTheSameFreshDetectionBatch),
@@ -224,6 +225,7 @@ var tests = new List<(string Name, Action Run)>
     ("CUDA solver preserves motion and pose admission", GroundComputeProcessingTests.TestCudaSolverAcrossMotionSequence),
     ("ground parallel image processing matches CPU exactly", GroundComputeProcessingTests.TestParallelGroundImageProcessingMatchesCpuExactly),
     ("ground parallel patch search matches CPU selection", GroundComputeProcessingTests.TestParallelPatchSearchMatchesCpuSelection),
+    ("ground CPU patch pruning preserves exact scores and majority admission", GroundComputeProcessingTests.TestCpuPatchRejectionPreservesScores),
     ("ground widened search recovers motion outside former radius", GroundComputeProcessingTests.TestWiderParallelSearchRecoversMotionOutsideFormerRadius),
     ("ground parallel solver matches CPU across motion sequence", GroundComputeProcessingTests.TestParallelSolverMatchesCpuAcrossMotionSequence),
     ("ground release parallel search capacity benchmark", GroundComputeProcessingTests.TestReleaseParallelSearchCapacityBenchmark),
@@ -472,6 +474,7 @@ var tests = new List<(string Name, Action Run)>
     ("Hacker Gym uses authored geometry and preserves fixed objectives and camera gaps", HackerGymObservationTests.TestFixedRouteAndCameraDropout),
     ("Hacker Gym sizes saved-floor routes from the first eligible Knight measurement", HackerGymObservationTests.TestWaypointUsesFirstMeasuredKnightSize),
     ("Hacker Gym scores saved floors and retargets the nine-head Traverse actor", HackerGymObservationTests.TestNineHeadWaypointActor),
+    ("compact Traverse reflects raw observations before selecting input columns", HackerGymObservationTests.TestCompactTraverseReflectsBeforeProjection),
     ("Game Play Gym builds a pixel-only Atlas and recovers masked Knight observations", GameplayGymVisualTests.TestVisualFootprintAndMaskedKnightRecovery),
     ("Game Play Gym coverage excludes camera corrections and unmeasured movement", GameplayGymVisualTests.TestAtlasCreditSurvivesGroundCameraRecovery),
     ("Game Play Gym reprojects a confirmed recovery island into committed coverage", GameplayGymVisualTests.TestGymReprojectsTheRecoveryIslandIntoCommittedCoverage),
@@ -1187,10 +1190,13 @@ var tests = new List<(string Name, Action Run)>
     ("profile Atlas requires stable selected card and fresh Gameplay HUD", ProfileAtlasTests.TestRequiresStableProfileAndGameplay),
     ("browsing profile cards activates the final empty slot only once", ProfileAtlasTests.TestBrowsingCreatesExactlyOneLaunchForTheLastSlot),
     ("measured profile stencils lead to one Atlas launch after fresh HUD evidence", MenuCatalogTests.TestProfileStencilThroughGameplay),
+    ("calibrated HUD counts health only from a complete row including empty slots", MenuCatalogTests.TestCalibratedHudRequiresACompleteHealthRow),
     ("profile Atlas cancels on menu exit, capture reset and unconfirmed selection", ProfileAtlasTests.TestAbandonedSelectionsCannotSwitchAtlases),
     ("profile Atlas adopts, switches and restores real raster tiles", ProfileAtlasTests.TestProfileAtlasRoundTrip),
     ("profile Atlas keeps previous tiles when a saved profile is invalid or activation fails", ProfileAtlasTests.TestProfileAtlasRollback),
     ("Hacker Atlas road inspection reports current authored geometry and saved links", HackerAtlasArchiveTests.TestRoadInspectionUsesSavedRoomAndAuthoredGraph),
+    ("Hacker Atlas rebuild verifies pixel markers and keeps portable archive ownership", HackerAtlasArchiveTests.TestRebuildUsesExactVisualFramesAndPortableArchive),
+    ("Hacker Atlas imports macOS PNG rooms and retains geometry", HackerAtlasArchiveTests.TestOpensMacArchiveAndRetainsItsGeometry),
     ("Hacker Atlas restores rooms, doorways and raster and continues compositing", HackerAtlasArchiveTests.TestRestoresPlaythroughAndContinuesCompositing),
     ("Hacker Atlas aligns both directions after landing and keeps the alignment in restored maps", HackerAtlasArchiveTests.TestGroundedDoorwayHeightsSurviveArchiveAndAirborneReturn),
     ("Hacker Atlas requires fresh grounded poses close to both doorway edges", HackerAtlasArchiveTests.TestAirborneAndOutOfPositionSamplesDoNotAlignDoorways),
@@ -2316,6 +2322,12 @@ static void TestGameInstallationDiscovery()
         File.WriteAllBytes(Path.Combine(managed, "MMHOOK_Assembly-CSharp.dll"), []);
         True(HollowKnightGameLauncher.FindCompatibleExecutable(false, executable) is null);
         Equal(executable, HollowKnightGameLauncher.FindCompatibleExecutable(true, executable)!);
+        if (OperatingSystem.IsLinux())
+        {
+            File.WriteAllText(Path.Combine(root, "hkv-game-install.json"), """{"installed":true,"steamLibrarySource":true}""");
+            True(HollowKnightGameLauncher.FindCompatibleExecutable(true, executable, standalone: true) is null);
+            Equal(executable, HollowKnightGameLauncher.FindCompatibleExecutable(true, executable)!);
+        }
     });
 }
 
@@ -5799,28 +5811,30 @@ static void TestManifestFailureRollsBackAndOrphanRetryRecovers()
         Equal(0, reopened.Manifest.NextObservationId);
         True(!File.Exists(orphanPath));
 
-        PngWriter.Write(SolidFrame(32, 18, 0, 0, 255), orphanPath);
-        using (var orphanBlocker = new FileStream(
-                   orphanPath,
-                   FileMode.Open,
-                   FileAccess.Read,
-                   FileShare.Read))
+        PngWriter.Write(SolidFrame(32, 18, 0, 255, 0), orphanPath);
+        StoredFrameObservation Recover() => store.Append(
+            SolidFrame(32, 18, 0, 0, 255), 2, new AtlasPoint(0, 0), 32);
+
+        StoredFrameObservation recovered;
+        using (var orphanBlocker = new FileStream(orphanPath, FileMode.Open, FileAccess.Read, FileShare.Read))
         {
-            var cleanupFailure = ExpectLiveWorldSessionError(
-                () => store.Append(
-                    SolidFrame(32, 18, 0, 255, 0),
-                    2,
-                    new AtlasPoint(0, 0),
-                    32),
-                LiveWorldSessionStoreError.EvidenceRollbackFailed);
-            Equal(LiveWorldSessionStoreError.EvidenceRollbackFailed, cleanupFailure.Error);
+            if (OperatingSystem.IsWindows())
+            {
+                // The open handle denies deletion on Windows.
+                ExpectLiveWorldSessionError(() => Recover(), LiveWorldSessionStoreError.EvidenceRollbackFailed);
+            }
+            else
+            {
+                // Unix can replace the directory entry while the reader keeps
+                // the old inode open. The manifest must resolve to the new PNG.
+                recovered = Recover();
+                Equal(0, recovered.Id);
+                Equal((byte)255, store.Source(recovered.Id).Pixels[2]);
+                return;
+            }
         }
 
-        var recovered = store.Append(
-            SolidFrame(32, 18, 0, 0, 255),
-            3,
-            new AtlasPoint(0, 0),
-            32);
+        recovered = Recover();
         Equal(0, recovered.Id);
         var pixels = store.Source(recovered.Id).Pixels;
         Equal((byte)255, pixels[2]);
@@ -6090,7 +6104,8 @@ static void TestRollbackFailurePreservesRecoveryArchive()
         True(store.Commit(world, expectedRevision: 0, newRevision: 1));
 
         FileStream? blocker = null;
-        LiveWorldSessionStoreException? observed = null;
+        var injected = new InvalidOperationException("fresh store");
+        Exception? observed = null;
         try
         {
             _ = store.ArchiveAndReset(
@@ -6105,10 +6120,10 @@ static void TestRollbackFailurePreservesRecoveryArchive()
                         FileShare.None);
                     blocker.WriteByte(1);
                     blocker.Flush(flushToDisk: true);
-                    throw new InvalidOperationException("fresh store");
+                    throw injected;
                 });
         }
-        catch (LiveWorldSessionStoreException error)
+        catch (Exception error)
         {
             observed = error;
         }
@@ -6117,11 +6132,20 @@ static void TestRollbackFailurePreservesRecoveryArchive()
             blocker?.Dispose();
         }
 
-        True(observed is not null);
-        Equal(LiveWorldSessionStoreError.ArchiveRollbackFailed, observed!.Error);
         var archives = Directory.GetDirectories(workspace, "world.archive-*");
-        Equal(1, archives.Length);
-        var recovery = new LiveWorldSessionStore(archives[0]);
+        if (OperatingSystem.IsWindows())
+        {
+            True(observed is LiveWorldSessionStoreException);
+            Equal(LiveWorldSessionStoreError.ArchiveRollbackFailed, ((LiveWorldSessionStoreException)observed!).Error);
+            Equal(1, archives.Length);
+        }
+        else
+        {
+            // Unix can remove the partial store while its file is open.
+            True(ReferenceEquals(injected, observed));
+            Equal(0, archives.Length);
+        }
+        var recovery = new LiveWorldSessionStore(OperatingSystem.IsWindows() ? archives[0] : root);
         EqualLiveWorldSnapshots(world, recovery.Load().Snapshot);
         Equal(32, recovery.Source(source.Id).Width);
     });
@@ -6463,6 +6487,16 @@ static void TestDirectSceneSessionManifestFailureRollsBackEvidence()
             }
         }
 
+        if (!OperatingSystem.IsWindows())
+        {
+            True(observed is null);
+            var saved = new SceneSessionStore(root);
+            Equal(1, saved.Manifest.NextObservationId);
+            var observation = saved.Manifest.Observations.Single();
+            Equal(0, observation.Id);
+            Equal(16, saved.Source(observation).Width);
+            return;
+        }
         True(observed is IOException or UnauthorizedAccessException);
         var afterFailure = new SceneSessionStore(root);
         Equal(0, afterFailure.Manifest.NextObservationId);
@@ -9216,11 +9250,19 @@ static void TestGroundTruthFailedAtomicReplacePreservesOldDocument()
             {
                 failed = true;
             }
-            True(failed);
-            True(originalBytes.SequenceEqual(File.ReadAllBytes(path)));
+            Equal(OperatingSystem.IsWindows(), failed);
+            if (failed)
+                True(originalBytes.SequenceEqual(File.ReadAllBytes(path)));
+            else
+            {
+                // Readers with the old file open still see its original bytes.
+                using var old = new MemoryStream();
+                blocker.CopyTo(old);
+                True(originalBytes.SequenceEqual(old.ToArray()));
+            }
         }
 
-        Equal(original, store.Load());
+        Equal(OperatingSystem.IsWindows() ? original : replacement, store.Load());
         True(!Directory.EnumerateFiles(root, ".world-lines.json.tmp-*").Any());
     });
 }

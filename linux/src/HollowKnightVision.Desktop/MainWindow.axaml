@@ -1,0 +1,331 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:local="using:HollowKnightVision.Desktop"
+        x:Class="HollowKnightVision.Desktop.MainWindow"
+        Title="Hollow Knight Vision" Icon="/Assets/HollowKnightVision.ico"
+        Width="1160" Height="760" MinWidth="825" MinHeight="565">
+  <Grid RowDefinitions="Auto,*,Auto" Margin="20" RowSpacing="16">
+    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="18">
+      <StackPanel>
+        <TextBlock Text="Hollow Knight Vision" FontSize="24" FontWeight="SemiBold" />
+        <TextBlock x:Name="CaptureStatus" Classes="secondary" Text="Connecting to the capture process…" />
+      </StackPanel>
+      <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+        <Button x:Name="LiveWorkspace" Content="Live" Click="ShowLive" />
+        <Button x:Name="ControlWorkspace" Content="Controls" Click="ShowControls" />
+        <Button x:Name="AtlasWorkspace" Content="Atlas" Click="ShowAtlas" />
+        <Button x:Name="LabelWorkspace" Content="Labels" Click="ShowLabels" />
+        <Button x:Name="ModelWorkspace" Content="Models" Click="ShowModels" />
+        <Button x:Name="BotWorkspace" Content="Bot" Click="ShowBotTraining" />
+        <Button Classes="primary" Content="Capture frame" Click="CaptureFrame" />
+      </StackPanel>
+    </Grid>
+
+    <Grid Grid.Row="1" ColumnDefinitions="*,276" ColumnSpacing="16">
+      <Border Classes="pane" Background="#080B11" ClipToBounds="True">
+        <Grid>
+          <local:FrameView x:Name="Viewport" />
+          <local:AtlasMapView x:Name="AtlasView" IsVisible="False" />
+          <local:AtlasMapView x:Name="GameplayAtlasView" IsVisible="False" />
+          <Grid x:Name="BotTrainingLibrary" IsVisible="False" Margin="18" RowDefinitions="Auto,Auto,*,Auto,Auto" RowSpacing="9">
+            <TextBlock Text="Bot demonstrations" FontSize="18" FontWeight="SemiBold" />
+            <TextBlock Grid.Row="1" x:Name="BotDemoSummary" Classes="secondary" TextWrapping="Wrap" />
+            <ListBox Grid.Row="2" x:Name="BotDemos" AutomationProperties.Name="Completed bot demonstrations"
+                     SelectionChanged="BotClipSelected" />
+            <WrapPanel Grid.Row="3">
+              <Button x:Name="ReviewBotClipButton" Content="Review clip" Click="ReviewBotClip" IsEnabled="False" Margin="0,0,6,4" />
+              <Button x:Name="DeleteBotClipButton" Content="Delete clip…" Click="RequestBotClipDeletion" IsEnabled="False" Margin="0,0,0,4" />
+            </WrapPanel>
+            <StackPanel Grid.Row="4" x:Name="BotClipDeletionPrompt" IsVisible="False" Spacing="6">
+              <TextBlock Text="Delete this demonstration and its replay if no other clip uses it?" TextWrapping="Wrap" />
+              <WrapPanel>
+                <Button Content="Cancel" Click="CancelBotClipDeletion" Margin="0,0,6,4" />
+                <Button Content="Delete demonstration" Click="DeleteBotClip" Margin="0,0,0,4" />
+              </WrapPanel>
+            </StackPanel>
+          </Grid>
+          <TextBlock x:Name="EmptyViewport" Text="Waiting for Hollow Knight"
+                     Classes="secondary" FontSize="18" VerticalAlignment="Center"
+                     HorizontalAlignment="Center" IsHitTestVisible="False" />
+        </Grid>
+      </Border>
+
+      <Border Grid.Column="1" Classes="pane" Padding="14">
+        <Grid>
+          <StackPanel x:Name="LiveTools" Spacing="12">
+            <TextBlock Text="Live capture" FontSize="18" FontWeight="SemiBold" />
+            <Button Content="Launch game…" Click="ShowGameLauncher" />
+            <CheckBox x:Name="ShowDetections" Content="Object detections" IsChecked="False" />
+            <TextBlock x:Name="LiveDetails" Classes="secondary" TextWrapping="Wrap" />
+            <Button Content="Reload active detector" Click="ReloadDetector" />
+            <Button Content="Game text…" Click="ShowGameText" />
+            <Button Content="Thinking…" Click="ShowThinking" />
+            <Button Content="Stencils…" Click="ShowStencilSetup" />
+            <Button Content="Stencil detection…" Click="ShowStencilDiagnostics" />
+            <Button Content="Ground diagnostics…" Click="ShowGroundDiagnostics" />
+            <Button Content="Factory reset…" Click="RequestFactoryReset" />
+          </StackPanel>
+
+          <Grid x:Name="ControlTools" IsVisible="False" RowDefinitions="Auto,Auto,Auto,Auto,Auto,*,Auto" RowSpacing="10">
+            <StackPanel Spacing="6">
+              <TextBlock Text="Game controls" FontSize="18" FontWeight="SemiBold" />
+              <TextBlock x:Name="ReceiverStatus" Classes="secondary" TextWrapping="Wrap" />
+              <WrapPanel>
+                <Button x:Name="ReceiverButton" Content="Connect receiver" Click="ToggleReceiver" Margin="0,0,6,4" />
+                <Button x:Name="FocusGameButton" Content="Focus game" Click="FocusCapturedGame" Margin="0,0,6,4" />
+                <Button Content="Launch game…" Click="ShowGameLauncher" Margin="0,0,6,4" />
+              </WrapPanel>
+            </StackPanel>
+            <TextBlock Grid.Row="1" Classes="secondary" TextWrapping="Wrap"
+                       Text="Use Focus game to play directly. Connect the mod receiver to play from the preview." />
+            <WrapPanel Grid.Row="2">
+              <Button x:Name="PauseButton" Content="Pause game" Click="TogglePause" Margin="0,0,6,0" />
+              <Button x:Name="RecordButton" Content="Record input" Click="ToggleRecording" />
+            </WrapPanel>
+            <StackPanel Grid.Row="3" Spacing="6">
+              <StackPanel Orientation="Horizontal" Spacing="6">
+                <ComboBox x:Name="BotDomain" AutomationProperties.Name="Bot observation mode" SelectedIndex="0">
+                  <ComboBoxItem Content="Gameplay" />
+                  <ComboBoxItem Content="Hacker" />
+                </ComboBox>
+                <Button x:Name="BotButton" Content="Play bot" Click="ToggleBotPlayback" />
+              </StackPanel>
+              <TextBlock x:Name="BotStatus" Classes="secondary" TextWrapping="Wrap" IsVisible="False" />
+              <WrapPanel>
+                <Button x:Name="FreshBotTrialButton" Content="Fresh trial…" Click="StartFreshBotTrial" Margin="0,0,6,0" />
+                <Button x:Name="PlayerOpsButton" Content="Player tools…" Click="ShowPlayerOps" IsEnabled="False" />
+              </WrapPanel>
+              <WrapPanel>
+                <Button x:Name="BotDemoButton" Content="Record demo" Click="ToggleBotDemonstration" Margin="0,0,6,0" />
+                <Button Content="Thinking…" Click="ShowThinking" />
+              </WrapPanel>
+              <TextBlock x:Name="BotDemoStatus" Classes="secondary" TextWrapping="Wrap" IsVisible="False" />
+            </StackPanel>
+            <TextBlock Grid.Row="4" Text="Input paths" FontWeight="SemiBold" />
+            <ListBox Grid.Row="5" x:Name="InputPaths" AutomationProperties.Name="Recorded input paths" />
+            <WrapPanel Grid.Row="6">
+              <Button x:Name="OpenInputPathButton" Content="Open path…" Click="OpenInputPath" Margin="0,0,6,4" />
+              <Button x:Name="ReplayButton" Content="Replay path" Click="ToggleReplay" Margin="0,0,0,4">
+                <Button.ContextMenu>
+                  <ContextMenu>
+                    <MenuItem x:Name="ReplayFullTraceItem" Header="Record full replay" ToggleType="Radio" IsChecked="True" Click="ChooseReplayEvaluation" />
+                    <MenuItem x:Name="ReplayFailFastItem" Header="Stop when tracking diverges" ToggleType="Radio" Click="ChooseReplayEvaluation" />
+                    <Separator />
+                    <MenuItem x:Name="ReplayBatchItem" Header="Replay batch…" Click="ChooseReplayBatch" />
+                    <MenuItem x:Name="OpenReplayReportItem" Header="Open replay report" Click="OpenReplayReport" />
+                  </ContextMenu>
+                </Button.ContextMenu>
+              </Button>
+              <Button x:Name="ReviewRecordingButton" Content="Review frames…" Click="ReviewRecording" Margin="0,0,6,4" />
+              <Button x:Name="StepReplayButton" Content="Step 1s" Click="ToggleTrackingStep" Margin="0,0,6,4">
+                <Button.ContextMenu>
+                  <ContextMenu>
+                    <MenuItem x:Name="RestartStepsMenu" Header="Restart steps from the beginning" Click="RestartTrackingSteps" />
+                    <MenuItem x:Name="StepReportsMenu" Header="Open step reports" Click="OpenTrackingStepReports" />
+                  </ContextMenu>
+                </Button.ContextMenu>
+              </Button>
+              <Button x:Name="LeaveStepsButton" Content="Leave steps" Click="LeaveTrackingSteps" Margin="0,0,0,4" IsVisible="False" />
+            </WrapPanel>
+          </Grid>
+
+          <ScrollViewer x:Name="AtlasTools" IsVisible="False" HorizontalScrollBarVisibility="Disabled">
+            <StackPanel Spacing="10">
+              <TextBlock Text="Hacker Atlas" FontSize="18" FontWeight="SemiBold" />
+              <TextBlock x:Name="AtlasDetails" Classes="secondary" TextWrapping="Wrap" />
+              <WrapPanel>
+                <Button x:Name="AtlasLiveButton" Content="Map live" Click="ToggleAtlasLive" Margin="0,0,6,4" />
+                <Button x:Name="AtlasOpenButton" Content="Open…" Click="OpenAtlas" Margin="0,0,6,4" />
+                <Button x:Name="AtlasSaveButton" Content="Save copy…" Click="SaveAtlas" Margin="0,0,0,4" />
+                <Button x:Name="HackerStatesButton" Content="Atlas states…" Click="ShowAtlasStates" Margin="0,0,6,4" />
+                <Button x:Name="AtlasSaveMacButton" Content="Save for Mac…" Click="SaveMacAtlas" Margin="0,0,6,4" />
+              </WrapPanel>
+              <Grid ColumnDefinitions="*,Auto" ColumnSpacing="6">
+                <ComboBox x:Name="AtlasRoomPicker" AutomationProperties.Name="Atlas room"
+                          HorizontalAlignment="Stretch" SelectionChanged="AtlasRoomChanged" />
+                <Button Grid.Column="1" Content="Fit" Click="FitAtlas" />
+              </Grid>
+              <ComboBox x:Name="AtlasToolPicker" AutomationProperties.Name="Atlas tool" HorizontalAlignment="Stretch"
+                        SelectionChanged="AtlasToolChanged" />
+              <Grid x:Name="AtlasTerrainTools" ColumnDefinitions="*,*" ColumnSpacing="6" IsVisible="False">
+                <ComboBox x:Name="AtlasTerrainPicker" AutomationProperties.Name="Terrain type" HorizontalAlignment="Stretch"
+                          SelectionChanged="AtlasToolChanged" />
+                <ComboBox Grid.Column="1" x:Name="AtlasTerrainMode" AutomationProperties.Name="Terrain edit mode"
+                          HorizontalAlignment="Stretch" SelectionChanged="AtlasToolChanged" />
+              </Grid>
+              <ComboBox x:Name="AtlasLinkPicker" AutomationProperties.Name="Path link tool" IsVisible="False"
+                        HorizontalAlignment="Stretch" SelectionChanged="AtlasToolChanged" />
+              <StackPanel x:Name="AtlasWaypointTools" IsVisible="False" Spacing="6">
+                <ComboBox x:Name="AtlasWaypointPicker" AutomationProperties.Name="Saved waypoint"
+                          PlaceholderText="Select waypoint" HorizontalAlignment="Stretch" SelectionChanged="AtlasWaypointChanged" />
+                <WrapPanel>
+                  <Button x:Name="AtlasAddWaypoint" Content="Add waypoint" Click="AddAtlasWaypoint" Margin="0,0,6,4" />
+                  <Button x:Name="AtlasMoveWaypoint" Content="Move" Click="MoveAtlasWaypoint" Margin="0,0,6,4" />
+                  <Button x:Name="AtlasRemoveWaypoint" Content="Remove" Click="RemoveAtlasWaypoint" Margin="0,0,6,4" />
+                </WrapPanel>
+                <WrapPanel>
+                  <Button x:Name="AtlasSeekWaypoint" Content="Seek" Click="SeekAtlasWaypoint" Margin="0,0,6,4" />
+                  <Button x:Name="AtlasStopWaypoint" Content="Stop" Click="StopAtlasWaypoint" Margin="0,0,6,4" />
+                </WrapPanel>
+              </StackPanel>
+              <CheckBox x:Name="AtlasPaths" Content="Show paths" IsCheckedChanged="AtlasOverlayChanged" />
+              <Button x:Name="AtlasUndoButton" Content="Undo terrain edit" Click="UndoAtlasTerrain" />
+              <TextBlock x:Name="AtlasEditHint" Classes="secondary" TextWrapping="Wrap" />
+              <Button Content="Ground viewer…" Click="ShowGroundViewer" />
+              <Button Content="Gameplay Atlas" Click="ShowGameplayAtlas" />
+            </StackPanel>
+          </ScrollViewer>
+
+          <ScrollViewer x:Name="GameplayAtlasTools" IsVisible="False" HorizontalScrollBarVisibility="Disabled">
+            <StackPanel Spacing="10">
+              <TextBlock Text="Gameplay Atlas" FontSize="18" FontWeight="SemiBold" />
+              <TextBlock x:Name="GameplayAtlasDetails" Classes="secondary" TextWrapping="Wrap" />
+              <WrapPanel>
+                <Button x:Name="GameplayMapButton" Content="Map live" Click="ToggleGameplayMap" Margin="0,0,6,4" />
+                <Button Content="Fit" Click="FitGameplayMap" Margin="0,0,0,4" />
+              </WrapPanel>
+              <Button x:Name="GameplayRecordButton" Content="Record route" Click="ToggleGameplayRecording" />
+              <WrapPanel>
+                <Button x:Name="GameplayOpenButton" Content="Open world…" Click="OpenGameplayMap" Margin="0,0,6,4" />
+                <Button x:Name="GameplayExportButton" Content="Save copy…" Click="ExportGameplayMap" Margin="0,0,0,4" />
+                <Button x:Name="GameplayStatesButton" Content="Atlas states…" Click="ShowAtlasStates" Margin="0,0,6,4" />
+              </WrapPanel>
+              <Button x:Name="GameplayReplayButton" Content="Rebuild recording…" Click="RebuildGameplayMap" />
+              <CheckBox x:Name="GameplayShowGround" Content="Show ground" IsChecked="True"
+                        IsCheckedChanged="GameplayOverlayChanged" />
+              <CheckBox x:Name="GameplayShowPaths" Content="Show paths" IsCheckedChanged="GameplayOverlayChanged" />
+              <CheckBox x:Name="GameplayChooseTarget" Content="Set path objective" IsCheckedChanged="GameplayOverlayChanged" />
+              <CheckBox x:Name="GameplayFollowKnight" Content="Follow Knight" />
+              <Button Content="Ground viewer…" Click="ShowGroundViewer" />
+              <Button Content="Hacker Atlas" Click="ShowHackerAtlas" />
+            </StackPanel>
+          </ScrollViewer>
+
+          <Grid x:Name="LabelTools" IsVisible="False" RowDefinitions="Auto,Auto,Auto,*,Auto,Auto"
+                RowSpacing="10">
+            <StackPanel Grid.Row="0" Spacing="6">
+              <Grid ColumnDefinitions="*,Auto">
+                <TextBlock Text="Frame labels" FontSize="18" FontWeight="SemiBold" VerticalAlignment="Center" />
+                <Button Grid.Column="1" Content="Stencils…" Click="ShowStencilSetup" />
+              </Grid>
+              <ComboBox x:Name="ContextPicker" AutomationProperties.Name="Screen context" HorizontalAlignment="Stretch"
+                        SelectionChanged="ContextChanged" />
+              <ComboBox x:Name="LanguagePicker" AutomationProperties.Name="Frame language" HorizontalAlignment="Stretch"
+                        SelectionChanged="LanguageChanged" />
+              <ComboBox x:Name="ClassPicker" AutomationProperties.Name="Object class" HorizontalAlignment="Stretch"
+                        SelectionChanged="ClassChanged" />
+            </StackPanel>
+            <StackPanel Grid.Row="1" Spacing="2">
+              <CheckBox x:Name="HardNegative" Content="Draw hard negative"
+                        IsCheckedChanged="DrawingModeChanged" />
+              <CheckBox x:Name="KnownEmpty" Content="Selected object is absent"
+                        IsCheckedChanged="KnownEmptyChanged" />
+              <Button Content="Add custom class…" Click="AddClass" />
+            </StackPanel>
+            <TextBlock Grid.Row="2" x:Name="LabelDetails" TextWrapping="Wrap" Classes="secondary" />
+            <Grid Grid.Row="3" RowDefinitions="Auto,*,Auto,*" RowSpacing="5">
+              <TextBlock Text="Annotations" FontWeight="SemiBold" />
+              <ListBox Grid.Row="1" x:Name="Annotations" AutomationProperties.Name="Annotations"
+                       SelectionChanged="AnnotationSelected" />
+              <Grid Grid.Row="2" ColumnDefinitions="*,Auto">
+                <TextBlock Text="Saved frames" FontWeight="SemiBold" VerticalAlignment="Center" />
+                <Button Grid.Column="1" Content="Recent frames…" Click="ShowRecentFrames" />
+              </Grid>
+              <ListBox Grid.Row="3" x:Name="Library" AutomationProperties.Name="Saved frames" />
+            </Grid>
+            <StackPanel Grid.Row="4" Orientation="Horizontal" Spacing="6">
+              <Button Content="Open" Click="OpenSaved" />
+              <Button Content="Undo" Click="UndoAnnotation" />
+              <Button Content="Remove box" Click="RemoveBox" />
+            </StackPanel>
+            <StackPanel Grid.Row="5" Orientation="Horizontal" Spacing="6">
+              <Button Classes="primary" Content="Save labels" Click="SaveLabels" />
+              <Button Content="Discard edits" Click="DiscardEdits" />
+            </StackPanel>
+          </Grid>
+
+          <Grid x:Name="ModelTools" IsVisible="False" RowDefinitions="Auto,Auto,Auto,Auto,*,Auto" RowSpacing="10">
+            <StackPanel Grid.Row="0" Spacing="6">
+              <TextBlock Text="Object model" FontSize="18" FontWeight="SemiBold" />
+              <TextBlock x:Name="ModelDetails" Classes="secondary" TextWrapping="Wrap" />
+              <WrapPanel>
+                <Button Content="Model summary…" Click="ShowModelSummary" Margin="0,0,6,4" />
+                <Button Content="Versions…" Click="ShowDetectorVersions" Margin="0,0,0,4" />
+              </WrapPanel>
+              <WrapPanel>
+                <Button Content="Objects…" Click="ShowModelObjects" Margin="0,0,6,0" />
+                <Button Content="Screenshots…" Click="ShowModelScreenshots" />
+              </WrapPanel>
+            </StackPanel>
+            <WrapPanel Grid.Row="1" Orientation="Horizontal">
+              <Button Content="Export dataset" Click="ExportDataset" Margin="0,0,6,6" />
+              <Button Classes="primary" x:Name="TrainButton" Content="Train detector" Click="TrainDetector" Margin="0,0,0,6" />
+            </WrapPanel>
+            <StackPanel Grid.Row="2" Orientation="Horizontal" Spacing="6">
+              <Button Content="Export library" Click="ExportLibrary" />
+              <Button Content="Import library" Click="ImportLibrary" />
+            </StackPanel>
+            <TextBlock Grid.Row="3" Text="Completed runs" FontWeight="SemiBold" />
+            <ListBox Grid.Row="4" x:Name="Candidates" AutomationProperties.Name="Completed detector runs"
+                     SelectionChanged="CandidateSelected" />
+            <StackPanel Grid.Row="5" Spacing="6">
+              <TextBlock x:Name="CandidateDetails" Classes="secondary" TextWrapping="Wrap" />
+              <TextBlock x:Name="ReviewCount" Classes="secondary"/>
+              <StackPanel Orientation="Horizontal" Spacing="6">
+                <Button x:Name="BackReviewButton" Content="Previous frame" Click="PreviousReview" />
+                <Button x:Name="NextReviewButton" Content="Next frame" Click="NextReview" />
+              </StackPanel>
+              <StackPanel Orientation="Horizontal" Spacing="6">
+                <Button Content="Refresh" Click="RefreshModels" />
+                <Button x:Name="ActivateButton" Content="Activate model" Click="ActivateModel" />
+              </StackPanel>
+            </StackPanel>
+          </Grid>
+          <ScrollViewer x:Name="BotTrainingTools" IsVisible="False" HorizontalScrollBarVisibility="Disabled">
+            <StackPanel Spacing="10">
+              <TextBlock Text="Bot training" FontSize="18" FontWeight="SemiBold" />
+              <ComboBox x:Name="BotTrainingDomain" AutomationProperties.Name="Training observation domain"
+                        SelectedIndex="0" SelectionChanged="BotTrainingDomainChanged">
+                <ComboBoxItem Content="Gameplay" />
+                <ComboBoxItem Content="Hacker" />
+              </ComboBox>
+              <WrapPanel>
+                <Button x:Name="BotTrainButton" Classes="primary" Content="Train" Click="ToggleBotTraining" Margin="0,0,6,4" />
+                <Button x:Name="BotTrainBothButton" Content="Train both" Click="TrainBothBots" Margin="0,0,0,4" />
+              </WrapPanel>
+              <Button Content="Gym training…" Click="OpenGymTraining" />
+              <SelectableTextBlock x:Name="BotTrainingStatus" Classes="secondary" TextWrapping="Wrap" />
+              <Button x:Name="BotShowOfflineExperiment" Content="Show offline experiment…" Click="ShowOfflineBotExperiment"
+                      IsVisible="False" />
+              <Separator />
+              <TextBlock Text="Playback checkpoint" FontWeight="SemiBold" />
+              <TextBlock x:Name="BotActiveCheckpoint" Classes="secondary" TextWrapping="Wrap" />
+              <ComboBox x:Name="BotCheckpointPicker" AutomationProperties.Name="Verified playback checkpoints"
+                        HorizontalAlignment="Stretch" SelectionChanged="BotCheckpointChanged" />
+              <TextBlock x:Name="BotCheckpointScores" Classes="secondary" TextWrapping="Wrap" />
+              <WrapPanel>
+                <Button x:Name="BotUseCheckpoint" Content="Use checkpoint" Click="ActivateBotCheckpoint" Margin="0,0,6,4" />
+                <Button x:Name="BotRestoreCheckpoint" Content="Restore previous" Click="RestoreBotCheckpoint" Margin="0,0,0,4" />
+                <Button Content="Compare checkpoints…" Click="OpenBotCheckpointComparison" Margin="0,0,6,4" />
+                <Button x:Name="BotContinueFromDataset" Content="Continue from dataset" Click="ContinueBotFromDataset"
+                        IsEnabled="False" Margin="0,0,6,4" />
+                <Button Content="Evaluations…" Click="OpenBotEvaluations" Margin="0,0,0,4" />
+              </WrapPanel>
+              <Separator />
+              <WrapPanel>
+                <Button Content="Import library…" Click="ImportLibrary" Margin="0,0,6,4" />
+                <Button Content="Export for Gym…" Click="ExportGymLibrary" Margin="0,0,6,4" />
+                <Button Content="Refresh" Click="RefreshBotTraining" Margin="0,0,0,4" />
+              </WrapPanel>
+            </StackPanel>
+          </ScrollViewer>
+        </Grid>
+      </Border>
+    </Grid>
+
+    <Border Grid.Row="2" Background="#1B232D" CornerRadius="6" Padding="11,7">
+      <TextBlock x:Name="Status" Classes="secondary" TextWrapping="Wrap"
+                 Text="Capture a frame to begin labeling, or open a saved frame." />
+    </Border>
+  </Grid>
+</Window>

@@ -128,6 +128,11 @@ internal static class Program
         TextWriter? standardError = null)
     {
         ArgumentNullException.ThrowIfNull(arguments);
+        if (arguments is ["--stream-frames"])
+            return DesktopCaptureWorker.RunAsync(standardError ?? Console.Error);
+        if (arguments is ["--stream-frames", "--parent", var parent]
+            && int.TryParse(parent, out var parentProcessId) && parentProcessId > 1)
+            return DesktopCaptureWorker.RunAsync(standardError ?? Console.Error, parentProcessId);
         if (arguments.Contains(LowResolutionTraceEvaluator.CommandFlag, StringComparer.Ordinal))
         {
             var errors = standardError ?? Console.Error;
@@ -251,18 +256,61 @@ internal static class Program
                 return Task.FromResult(1);
             }
         }
+        if (arguments.FirstOrDefault() == "--rebuild-hacker-atlas")
+        {
+            var errors = standardError ?? Console.Error;
+            if (arguments is not [_, _, _] and not [_, _, _, "--support", _])
+            {
+                errors.WriteLine("Expected --rebuild-hacker-atlas INPUT_PATH OUTPUT_ZIP [--support DIRECTORY].");
+                return Task.FromResult(64);
+            }
+            using var cancellation = new CancellationTokenSource();
+            Console.CancelKeyPress += Cancel;
+            try
+            {
+                var support = arguments.Length == 5 ? arguments[4] : Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "HollowKnightVision");
+                var capture = HackerAtlasCapture.Rebuild(arguments[1], AutoNavigationRunner.ReadHudStencil(support), cancellation.Token);
+                var archive = capture.Archive(new Dictionary<string, AtlasPoint>());
+                cancellation.Token.ThrowIfCancellationRequested();
+                HackerAtlasArchiveStore.SaveFile(arguments[2], archive);
+                (standardOutput ?? Console.Out).WriteLine(JsonSerializer.Serialize(new
+                {
+                    output = Path.GetFullPath(arguments[2]),
+                    rooms = archive.Rooms.Count,
+                    archive.RegistrationCount
+                }, WorldReplayJsonOptions));
+                return Task.FromResult(0);
+            }
+            catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { return Task.FromResult(130); }
+            catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException
+                or JsonException or ArgumentException or OverflowException)
+            {
+                errors.WriteLine($"Hacker Atlas reconstruction failed. {error.Message}");
+                return Task.FromResult(1);
+            }
+            finally { Console.CancelKeyPress -= Cancel; }
+
+            void Cancel(object? sender, ConsoleCancelEventArgs args)
+            {
+                args.Cancel = true;
+                cancellation.Cancel();
+            }
+        }
         if (arguments.FirstOrDefault() == "--inspect-atlas-road")
         {
             var errors = standardError ?? Console.Error;
-            if (arguments is not [_, var archive])
+            if (arguments is not [_, _] and not [_, _, "--support", _])
             {
-                errors.WriteLine("Expected --inspect-atlas-road HACKER_ARCHIVE.");
+                errors.WriteLine("Expected --inspect-atlas-road HACKER_ARCHIVE [--support DIRECTORY].");
                 return Task.FromResult(64);
             }
             try
             {
-                var root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "HollowKnightVision");
-                var road = AtlasRoadInspection.Inspect(archive, new GroundTruthLineStore().Load(),
+                var root = arguments.Length == 4 ? arguments[3] : Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "HollowKnightVision");
+                var labels = arguments.Length == 4 ? Path.Combine(root, GroundTruthLineStore.Filename) : null;
+                var road = AtlasRoadInspection.Inspect(arguments[1], new GroundTruthLineStore(labels).Load(),
                     new AtlasPathLinkStore(Path.Combine(root, AtlasPathLinkStore.Filename)));
                 (standardOutput ?? Console.Out).WriteLine(JsonSerializer.Serialize(road, WorldReplayJsonOptions));
                 return Task.FromResult(0);
@@ -322,12 +370,13 @@ internal static class Program
                 return Task.FromResult(1);
             }
         }
-        if (arguments is ["--bot-playback-checkpoint", var botRoot, ("gameplay" or "hacker") and var botDomain])
+        if (arguments is ["--bot-playback-checkpoint", var botRoot, ("gameplay" or "hacker") and var botDomain, ..]
+            && (arguments.Length == 3 || arguments is [.., "--read-only"] && arguments.Length == 4))
         {
             try
             {
-                var selected = new BotModelStore(botRoot, botDomain == "hacker" ? BotCaptureDomain.Hacker : BotCaptureDomain.Gameplay)
-                    .LoadPlayback();
+                var models = new BotModelStore(botRoot, botDomain == "hacker" ? BotCaptureDomain.Hacker : BotCaptureDomain.Gameplay);
+                var selected = arguments.Length == 4 ? models.InspectPlayback() : models.LoadPlayback();
                 (standardOutput ?? Console.Out).WriteLine(JsonSerializer.Serialize(selected?.Directory));
                 return Task.FromResult(0);
             }
@@ -348,6 +397,23 @@ internal static class Program
             }
             catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException
                 or JsonException or ArgumentException or InvalidOperationException or KeyNotFoundException)
+            {
+                (standardError ?? Console.Error).WriteLine(error.Message);
+                return Task.FromResult(1);
+            }
+        }
+        if (arguments is ["--gym-authored-inputs", ..] && arguments.Length is 2 or 3)
+        {
+            try
+            {
+                var inputs = arguments.Length == 2
+                    ? GymRuntimeInfo.ReadAuthoredInputs(arguments[1])
+                    : GymRuntimeInfo.ReadAuthoredInputs(arguments[1], arguments[2]);
+                (standardOutput ?? Console.Out).WriteLine(JsonSerializer.Serialize(inputs, WorldReplayJsonOptions));
+                return Task.FromResult(0);
+            }
+            catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException
+                or JsonException or ArgumentException or GroundTruthLineStoreException)
             {
                 (standardError ?? Console.Error).WriteLine(error.Message);
                 return Task.FromResult(1);
@@ -548,9 +614,9 @@ internal static class Program
                 PrintHelp();
                 return 0;
             }
-            if (!OperatingSystem.IsWindows())
+            if (!OperatingSystem.IsWindows() && !OperatingSystem.IsLinux())
             {
-                Console.Error.WriteLine("HollowKnightVision.Windows.Host requires Windows.");
+                Console.Error.WriteLine("The Vision host requires Windows or Linux.");
                 return 2;
             }
             var perMonitorDpiAware = WindowsDpiAwareness.TryEnablePerMonitorV2();
@@ -658,8 +724,8 @@ internal static class Program
                         "Hollow Knight window not found. Ground detection never launches it.");
                     return 3;
                 }
-                var groundFrame = CpuBgraNormalizer.Normalize(
-                    new GdiWindowCapture().Capture(groundWindow, 1));
+                using var groundCapture = new TargetWindowCapture();
+                var groundFrame = CpuBgraNormalizer.Normalize(groundCapture.Capture(groundWindow, 1));
                 var groundStopwatch = Stopwatch.StartNew();
                 var groundAnalysis = GroundLineDetector.Compare(
                     GroundLineDetector.Analyze(groundFrame));
@@ -735,7 +801,7 @@ internal static class Program
 
             if (options.InferenceRunDirectory is not null)
             {
-                var inferenceCapture = new GdiWindowCapture();
+                using var inferenceCapture = new TargetWindowCapture();
                 var inferenceFrame = CpuBgraNormalizer.Normalize(inferenceCapture.Capture(window, 1));
                 using var detector = new OnnxObjectDetector(options.InferenceRunDirectory);
                 var inferenceStopwatch = Stopwatch.StartNew();
@@ -759,7 +825,7 @@ internal static class Program
                 return inferenceRan ? 0 : 1;
             }
 
-            var capture = new GdiWindowCapture();
+            using var capture = new TargetWindowCapture();
             var slot = new LatestFrameSlot();
             var stopwatch = Stopwatch.StartNew();
             for (var index = 0; index < options.FrameCount; index++)
@@ -784,7 +850,7 @@ internal static class Program
             {
                 ok = true,
                 mode = "capture",
-                captureMethod = "print-window-target-with-gdi-fallback",
+                captureMethod = OperatingSystem.IsLinux() ? "x11-composite-target" : "print-window-target-with-gdi-fallback",
                 perMonitorDpiAware,
                 nativeWidth = native.Width,
                 nativeHeight = native.Height,
@@ -912,7 +978,7 @@ internal static class Program
     private static void PrintHelp()
     {
         Console.WriteLine("""
-            Hollow Knight Vision Windows capture bootstrap
+            Hollow Knight Vision command-line host
 
             --inspect-visual-replay PATH
                                     Verify a saved input path's exact frame archive offline.
@@ -928,7 +994,9 @@ internal static class Program
                                     Recover wall features from a clip's exact source frames and ground masks.
             --recover-bot-blockades CLIP [--register-crossed]
                                     Replay wall contacts and optionally store verified crossings for diagnostics.
-            --inspect-atlas-road HACKER_ARCHIVE
+            --rebuild-hacker-atlas INPUT_PATH OUTPUT_ZIP [--support DIRECTORY]
+                                    Build a Hacker Atlas from archived camera telemetry and matching frames.
+            --inspect-atlas-road HACKER_ARCHIVE [--support DIRECTORY]
                                     List authored floors and directed paths in the rooms of a saved Hacker Atlas.
             --probe                 Locate the game window without capturing pixels.
             --receiver-probe        Verify the in-game receiver and print its capabilities.
@@ -943,6 +1011,8 @@ internal static class Program
                                     ONNX model on CPU.
             --model-probe RUN_DIR   Load an ONNX run and infer one blank frame;
                                     does not require or launch the game.
+            --gym-authored-inputs SUPPORT_DIR | GROUND_JSON CONNECTIONS_JSON
+                                    Validate the authored ground and path connections without the game.
             --label-capture ROOT    Capture current game frame as a PNG labeling draft.
             --label-list ROOT       List saved labeling examples.
             --label-update EXAMPLE Replace an example's boxes; image remains unchanged.
@@ -1029,8 +1099,8 @@ internal static class Program
             --native                Keep native client size instead of CPU-normalizing to 640x360.
             --help                  Show this help.
 
-            GDI capture is the initial visible-window fallback. Windows Graphics Capture
-            remains the production path for occluded and high-frame-rate capture.
+            Linux captures X11 and XWayland game windows using X Composite.
+            The Windows command-line host captures with GDI.
             """);
     }
 

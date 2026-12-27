@@ -32,11 +32,18 @@ public sealed record HudStencilTemplate(int SchemaVersion, string SourceExampleI
     HudStencilAtom[] Health, HudStencilAtom[] ManaMain, double[] ManaContainer,
     HudStencilAtom[] ManaReserves, double[] Geo)
 {
+    public const string Filename = "hud-stencil-v1.json";
+
+    // A calibrated row can describe both filled and empty slots. A missing
+    // slot in such a row has no readable state, even when nearby masks match.
+    public int? MinimumHealthSlots { get; init; }
+
     public bool IsValid => SchemaVersion == 1 && ReferenceWidth is > 0 and <= 4096
         && ReferenceHeight is > 0 and <= 4096 && double.IsFinite(HealthPitch) && HealthPitch > 4
         && Health is { Length: > 0 } && ManaMain is not null && ManaReserves is not null
         && ManaContainer is { Length: 4 } && Geo is { Length: 4 }
         && ManaContainer.All(double.IsFinite) && Geo.All(double.IsFinite)
+        && MinimumHealthSlots is null or (>= 2 and <= 32)
         && Health.Concat(ManaMain).Concat(ManaReserves).All(atom => atom is not null && atom.IsValid);
 
     public static HudStencilTemplate? Captured(BgraFrame frame,
@@ -67,6 +74,9 @@ public sealed record HudStencilResult(IReadOnlyList<HudStencilMatch> Health, Hud
     IReadOnlyList<StencilRect> ManaMasks, StencilRect Geo, bool HoldsHealthMask, double SourceTimestamp)
 {
     public bool EstablishesGameplay => Health.Count >= 2;
+    public bool HealthRowComplete { get; init; } = true;
+    public int? MeasuredHealth => EstablishesGameplay && HealthRowComplete && !HoldsHealthMask
+        ? Health.Count(item => item.Kind != "empty") : null;
     public IReadOnlyList<StencilRect> OmittedRects => [.. HealthMasks, .. ManaMasks, Geo];
 }
 
@@ -121,7 +131,7 @@ public sealed class HudStencilTracker
         var localLimit = MaximumRowOffset - LocalRowRadius;
         var row = MatchHealthRow(pixels, template, Math.Clamp(rowOffsetY, -localLimit, localLimit),
             LocalRowRadius, Output);
-        if (allowRowRecovery && row.Health.Count < 2 && timestamp - lastRowSearch >= .25)
+        if (allowRowRecovery && !HasCompleteHealthRow(row) && timestamp - lastRowSearch >= .25)
         {
             lastRowSearch = timestamp;
             foreach (var scale in ViewportScales)
@@ -129,7 +139,7 @@ public sealed class HudStencilTracker
                 pixels.ViewportScale = scale;
                 var candidate = MatchHealthRow(pixels, template, 0,
                     scale >= 1 ? MaximumRowOffset : LocalRowRadius * 2, Output);
-                if (candidate.Health.Count < 2) continue;
+                if (!HasCompleteHealthRow(candidate)) continue;
                 // After a resize, a later mask can occupy the first mask's old position.
                 var precedingCenter = template.Health[0].Bounds.MidX + candidate.OffsetX - template.HealthPitch;
                 if (BestHealth(pixels, precedingCenter, candidate.OffsetY, 2, 1) is { } preceding
@@ -142,7 +152,8 @@ public sealed class HudStencilTracker
             pixels.ViewportScale = viewportScale;
         }
         var (health, freshHealthMasks, offsetX, offsetY) = row;
-        if (health.Count >= 2) rowOffsetY = offsetY;
+        var complete = HasCompleteHealthRow(row);
+        if (complete) rowOffsetY = offsetY;
         var holding = freshHealthMasks.Count < previousHealth.Count && timestamp >= lastHealthSeen && timestamp - lastHealthSeen <= .5;
         var healthMasks = holding ? previousHealth : freshHealthMasks;
         if (!holding) { previousHealth = healthMasks; lastHealthSeen = timestamp; }
@@ -186,8 +197,14 @@ public sealed class HudStencilTracker
             : [Output(container.Offset(offsetX, offsetY), 2), .. reserveMasks];
         var geo = Rect(template.Geo);
         return new(health, main, reserves, healthMasks, manaMasks,
-            geo.IsEmpty ? default : Output(geo.Offset(offsetX, offsetY), 1), holding, timestamp);
+            geo.IsEmpty ? default : Output(geo.Offset(offsetX, offsetY), 1), holding, timestamp)
+        { HealthRowComplete = complete };
     }
+
+    private bool HasCompleteHealthRow(HealthRow row) => template?.MinimumHealthSlots is not { } minimum
+        ? row.Health.Count >= 2
+        // The tracker emits matches in slot order from index zero.
+        : row.Health.Count >= minimum && row.Health[^1].Index == row.Health.Count - 1;
 
     private sealed record HealthRow(IReadOnlyList<HudStencilMatch> Health, IReadOnlyList<StencilRect> Masks,
         double OffsetX, double OffsetY);
@@ -210,10 +227,13 @@ public sealed class HudStencilTracker
                 first ? 7 : 2, first ? verticalRadius : 1);
             if (best is null || best.Score < HealthThreshold(best.Kernel.Kind))
             {
+                if (reference.MinimumHealthSlots.HasValue) break;
                 misses++;
                 if (health.Count == 0 || misses > (health.Count < 2 ? 9 : 1)) break;
                 continue;
             }
+            if (reference.MinimumHealthSlots is { } calibratedSlots && index >= calibratedSlots
+                && best.Kernel.Kind == "empty") break;
             misses = 0;
             if (first)
             {

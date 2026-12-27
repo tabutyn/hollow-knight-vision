@@ -135,6 +135,22 @@ public sealed class LabelingModelVersionStore(string rootDirectory)
     {
         lock (gate) return Record(Load(), classIdentifier).RestorePoints.OrderBy(point => point.Version.Major).ToArray();
     }
+
+    public IReadOnlyList<LabelingModelRestorePoint> RestorePoints()
+    {
+        lock (gate) return Load().Objects.Values.SelectMany(record => record.RestorePoints)
+            .OrderBy(point => point.ClassIdentifier, StringComparer.Ordinal).ThenBy(point => point.Version.Major).ToArray();
+    }
+
+    public LabelingActiveModelArtifact RestoreArtifact(string classIdentifier, int major)
+    {
+        lock (gate)
+        {
+            var point = Record(Load(), classIdentifier).RestorePoints.SingleOrDefault(point => point.Version.Major == major)
+                ?? throw new InvalidOperationException($"Model restore point v{major}.0 is unavailable.");
+            return Artifact(point);
+        }
+    }
     // null is Default. Promoted selections identify the major version (minor is always zero).
     public int? ActiveSelection(string classIdentifier)
     {
@@ -273,12 +289,14 @@ public sealed class LabelingModelVersionStore(string rootDirectory)
         {
             var artifacts = Load().Objects.OrderBy(pair => pair.Key, StringComparer.Ordinal)
                 .Select(pair => pair.Value.RestorePoints.FirstOrDefault(point => point.Version.Major == pair.Value.ActiveMajorVersion))
-                .OfType<LabelingModelRestorePoint>().Select(point => new LabelingActiveModelArtifact(point.ClassIdentifier,
-                    point.Version, ModelStoreJson.Child(PointDirectory(point), point.ModelFilename), TrainedClasses(point))
-                    { SourceRunIdentifier = point.SourceRunIdentifier }).ToArray();
+                .OfType<LabelingModelRestorePoint>().Select(Artifact).ToArray();
             return artifacts.FirstOrDefault(artifact => artifact.ClassIdentifier == SharedObjectModel) is { } shared ? [shared] : artifacts;
         }
     }
+
+    private LabelingActiveModelArtifact Artifact(LabelingModelRestorePoint point) => new(point.ClassIdentifier,
+        point.Version, ModelStoreJson.Child(PointDirectory(point), point.ModelFilename), TrainedClasses(point))
+        { SourceRunIdentifier = point.SourceRunIdentifier };
     internal IReadOnlySet<string>? RegisteredTrainingClasses(string classIdentifier, string versionDirectory,
         Guid sourceRun, string? modelFilename)
     {

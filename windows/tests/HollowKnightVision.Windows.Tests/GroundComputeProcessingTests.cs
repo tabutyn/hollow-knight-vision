@@ -265,6 +265,41 @@ internal static class GroundComputeProcessingTests
         }
     }
 
+    internal static void TestCpuPatchRejectionPreservesScores()
+    {
+        const int width = 160, height = 12;
+        var sourcePixels = Enumerable.Range(0, 16 * height).Select(i => (byte)(i % 2 == 0 ? 0 : 255)).ToArray();
+        var image = new byte[width * height];
+        var sources = new GroundPatchSearchSource[5];
+        for (var i = 0; i < sources.Length; i++)
+        {
+            sources[i] = new(i * 32, 0, sourcePixels);
+            for (var row = 0; row < height; row++)
+            for (var column = 0; column < 16; column++)
+            {
+                var value = sourcePixels[row * 16 + column];
+                image[row * width + i * 32 + column] = i < 3 ? value : (byte)(255 - value);
+            }
+        }
+        GroundPatchSearchSample[] reversed = [new(-1, 0), new(0, -1),
+            new(4, 128), new(3, 96), new(2, 64), new(1, 32), new(0, 0)];
+        GroundPatchSearchCandidate[] candidates =
+        [
+            new(0, 0, reversed),
+            new(1, 0, reversed.Reverse().ToArray()),
+            new(2, 0, [new(0, 0), new(1, 32), new(2, 128), new(3, 96), new(4, null)]),
+        ];
+        GroundPatchSearchResult[] expected = [new(0, 0, 64f / 5, 3), new(1, 0, 64f / 5, 3)];
+        var matcher = new GroundPatchMatcher(enableCuda: false);
+        foreach (var backend in new[] { GroundComputeBackend.Cpu, GroundComputeBackend.ParallelCpu })
+        foreach (var pixels in new IReadOnlyList<byte>[] { image, Array.AsReadOnly(image) })
+        {
+            var result = matcher.Search(sources, pixels, width, height, candidates, backend);
+            Check(result.Results.SequenceEqual(expected),
+                "Capped errors and invalid samples changed exact CPU scores or majority admission.");
+        }
+    }
+
     internal static void TestWiderParallelSearchRecoversMotionOutsideFormerRadius()
     {
         const int width = 640, height = 200;

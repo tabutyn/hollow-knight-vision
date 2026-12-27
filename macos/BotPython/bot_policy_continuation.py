@@ -17,11 +17,13 @@ def publication_lock(models):
         yield
 
 
-def playback_checkpoint(models, domain, fallback=None, *, native_verifier=None):
+def playback_checkpoint(models, domain, fallback=None, *, native_verifier=None, read_only=False):
     """Select the same ready local version as playback, honoring an explicit rollback."""
     if native_verifier is not None:
-        result = subprocess.check_output([native_verifier, "--bot-playback-checkpoint", models.parent.parent, domain],
-                                         encoding="utf-8", timeout=45)
+        command = [native_verifier, "--bot-playback-checkpoint", models.parent.parent, domain]
+        if read_only:
+            command.append("--read-only")
+        result = subprocess.check_output(command, encoding="utf-8", timeout=45)
         selected = json.loads(result)
         return Path(selected) if selected is not None else None
     file = models / "active.json"
@@ -85,7 +87,7 @@ def load_parent(directory, environment, device="cpu"):
     return child, manifest
 
 
-def gym_observations(root, domain, parent, prior, limit=2048, *, routes=False):
+def gym_observations(root, domain, parent, prior, limit=2048, *, routes=False, include_local_runs=True):
     """Sample actual training observations from this family's Gym runs, excluding evaluation starts."""
     import numpy as np
 
@@ -116,7 +118,8 @@ def gym_observations(root, domain, parent, prior, limit=2048, *, routes=False):
         if inherited.ndim != 2 or inherited.shape[1] != width or not np.isfinite(inherited).all():
             raise ValueError("Incompatible Gym rehearsal observations")
     groups = []
-    for state in sorted((root / "gym").glob("*/state.json")):
+    local_states = sorted((root / "gym").glob("*/state.json")) if include_local_runs else []
+    for state in local_states:
         identity = json.loads(state.read_bytes()).get("identity", {})
         if identity.get("domain") != domain or identity.get("base") not in bases:
             continue

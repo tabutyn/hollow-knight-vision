@@ -13,7 +13,8 @@ import numpy as np
 from stable_baselines3 import PPO
 import torch
 
-source, vision, native_tests, fixture_python = (Path(arg).absolute() for arg in sys.argv[1:])
+source, vision, native_tests, fixture_python = (Path(arg).absolute() for arg in sys.argv[1:5])
+standalone = "--standalone" in sys.argv[5:]
 sys.path.insert(0, str(source))
 from bot_policy_continuation import playback_checkpoint
 from export_bot_policy import export_policy
@@ -49,7 +50,7 @@ def verify_receiver_lifecycle(root, source, vision, native_tests, fixture_python
     attack = np.array([2, 0, 0, 1])
     release = np.array([2, 0, 0, 0])
     configuration = dict(game=worker, vision=vision, labels=fixture / "labels.json", version=version,
-                         supports_masked=True, max_steps=3, visual_support_root=visual_support)
+                         supports_masked=True, max_steps=3, visual_support_root=visual_support, standalone=standalone)
     variables = dict(HKV_GYM_TEST_FIXTURE=str(fixture), HKV_GYM_TEST_INVINCIBLE="")
     with patch.dict(os.environ, variables):
         os.environ.pop("HKV_GYM_VISUAL_MODEL_DIR", None)
@@ -141,6 +142,8 @@ def verify_learner_resume(support, source, configuration, first_observation):
         command = [sys.executable, "-B", source / "train_hacker_gym.py", "--game", worker, "--vision", vision, "--domain", domain,
                    "--support", support, "--rounds", "1", "--training-steps", "128",
                    "--max-steps", "128", "--stall-steps", "140", "--hours", ".05"]
+        if standalone:
+            command.append("--standalone")
         previous_hash, previous_policy = base_hash, policy
         for number in range(2):
             subprocess.run(command, check=True, timeout=200)
@@ -149,6 +152,7 @@ def verify_learner_resume(support, source, configuration, first_observation):
             evidence = json.loads((state_path.parent / f"comparison-{number:04d}.json").read_bytes())
             assert state["round"] == number + 1 and "pendingPPO" not in state
             assert state["identity"]["domain"] == domain
+            assert (state["identity"].get("gameLaunchMode") == "standalone") == standalone
             assert ("visualDetectorAndHUD" in state["identity"]) == (domain == "gameplay")
             assert evidence["learnerSourceSHA256"] == previous_hash and evidence["trainingSeeds"]
             assert evidence["method"] == "ppo" and evidence["trainingSteps"] == 128

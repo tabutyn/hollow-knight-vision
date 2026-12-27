@@ -7,8 +7,9 @@ import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from xml.etree import ElementTree
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import numpy as np
 import torch
@@ -27,7 +28,7 @@ from gym_policy_search import SampledFrontier
 from gym_route_rehearsal import playable_arrivals, route_examples, route_files, store_route
 from hkv_bot_dataset import SCHEMAS
 from train_hacker_gym import (adjust, crosses_frontier, enemy_maneuver, exploration_checkpoint, first_crossing_lesson, general_improvement, holds_progress, interrupted_proposal, learn_maneuver, measured_candidate, measured_ppo_lesson, moving_approach_end, ppo_barrier_probe, ppo_wall_rehearsal, save_exploration_branch, sha,
-                              advances_learner_past_stall, gym_checkpoint_path, last_measured_ppo_learner, measured_combat_repair, measured_takeoff_lesson,
+                              advances_learner_past_stall, exercise_worker, gym_checkpoint_path, last_measured_ppo_learner, measured_combat_repair, measured_takeoff_lesson,
                               preserves_ppo_combat_repair,
                               practice_another_start, prior_practice_sources, productive_windows, rehearse_crossings, reserve_holdouts, retain_maneuver, retain_measured_ppo_variant, rollout, route_anchors, run, safe_crossing_prefix, verified_ppo_wall_passage, wins)
 
@@ -695,6 +696,117 @@ class HackerGymTests(unittest.TestCase):
                 with self.assertRaisesRegex(TimeoutError, "stopped responding at step 0"):
                     env._receive(0)
             self.assertIsNone(env.last_frame)
+
+    def test_standalone_linux_worker_runs_the_selected_game_with_private_config(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            game = root / "standalone game/hollow_knight.x86_64"
+            steam = dict(SteamAppId="999", SteamGameId="999", SteamOverlayGameId="999",
+                         STEAM_COMPAT_APP_ID="999", STEAM_COMPAT_DATA_PATH="/steam/compatdata",
+                         STEAM_COMPAT_CLIENT_INSTALL_PATH="/steam")
+            (root / "initialization-language-v1.txt").write_text("zh-Hant", encoding="utf-8")
+            env = HackerGym(game=game, vision=root / "vision", labels=root / "labels", version=7,
+                            standalone=True, visual_support_root=root)
+            with patch("hacker_gym.sys.platform", "linux"), patch.dict(os.environ, steam), \
+                    patch("hacker_gym.subprocess.Popen") as launch:
+                try:
+                    env._launch_episode(17, 60)
+                    args, kwargs = launch.call_args
+                    self.assertEqual(args[0][0], game)
+                    self.assertEqual(kwargs["cwd"], game.parent)
+                    child = kwargs["env"]
+                    self.assertTrue(steam.keys().isdisjoint(child))
+                    self.assertEqual(child["HKV_GYM_DIRECTORY"], str(env.directory))
+                    self.assertEqual(Path(child["XDG_CONFIG_HOME"]).parent, env.directory)
+                    unity = Path(child["XDG_CONFIG_HOME"]) / "unity3d"
+                    for company_product in ("Team Cherry/Hollow Knight", "unknown/unknown"):
+                        prefs = ElementTree.parse(unity / company_product / "prefs").getroot()
+                        values = {pref.attrib["name"]: pref.text for pref in prefs}
+                        self.assertEqual(values, {
+                            "GameLangSet": "1",
+                            "M2H_lastLanguage": base64.b64encode(b"ZH_TW").decode("ascii"),
+                        })
+                    self.assertEqual(os.environ["SteamAppId"], "999")
+                finally:
+                    env.close()
+
+    def test_standalone_linux_worker_rejects_a_steam_copy_before_launch(self):
+        with TemporaryDirectory() as directory, patch("hacker_gym.sys.platform", "linux"), \
+                patch("hacker_gym.subprocess.Popen") as launch:
+            root = Path(directory)
+            game = root / "hollow_knight.x86_64"
+            (root / "hkv-game-install.json").write_text('{"installed":true,"steamLibrarySource":true}', encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "came from Steam"):
+                HackerGym(game=game, vision=root / "vision", labels=root / "labels", version=7, standalone=True)
+            launch.assert_not_called()
+
+    def test_live_worker_check_confirms_motion_and_releases_the_worker_on_failure(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            labels = root / "world-ground-lines-v2.json"
+            labels.write_text("frozen ground", encoding="utf-8")
+            args = SimpleNamespace(support=root, domain="gameplay")
+            inputs = SimpleNamespace(labels=labels, connections=root / "absent-links.json",
+                                     manifest={"schemaVersion": 14}, selected=root / "checkpoint")
+            env = SimpleNamespace(reset=Mock(), close=Mock(), usable=False,
+                                  game_launched=True, issues=["missing-knight"], last_frame=frame(ticks=0))
+            actions = []
+
+            def step(controls):
+                actions.append(controls.tolist())
+                env.usable = True
+                env.last_frame["ticks"] += 6
+                if controls[0] == 2:
+                    env.last_frame["heroX"] += .5
+                return None, 0, False, False, {"applied": controls.tolist()}
+
+            env.step = step
+            with patch("train_hacker_gym.gym_environment", return_value=env) as worker:
+                result = exercise_worker(args, inputs)
+            self.assertEqual(result, dict(ok=True, gameLaunched=True, scene="Tutorial_01", noSave=True,
+                                          decisions=3, ticks=[12, 18, 24], rightwardDistance=1))
+            self.assertEqual(actions, [[0, 0, 0, 0], [2, 0, 0, 0], [2, 0, 0, 0], [0, 0, 0, 0]])
+            self.assertEqual(worker.call_args.kwargs["max_steps"], 12)
+            env.close.assert_called_once()
+            self.assertFalse(worker.call_args.args[1].exists())
+
+            env.close.reset_mock()
+            env.usable = False
+            env.step = Mock(return_value=(None, 0, False, False, {"applied": [0, 0, 0, 0]}))
+            with patch("train_hacker_gym.gym_environment", return_value=env):
+                result = exercise_worker(args, inputs)
+            self.assertFalse(result["ok"])
+            self.assertTrue(result["gameLaunched"])
+            self.assertIn("missing-knight", result["error"])
+            env.close.assert_called_once()
+
+            env.close.reset_mock()
+            env.usable = True
+            env.last_frame = frame(ticks=0)
+            env.step = lambda controls: (None, 0, False, False, {"applied": controls.tolist()})
+            with patch("train_hacker_gym.gym_environment", return_value=env):
+                result = exercise_worker(args, inputs)
+            self.assertFalse(result["ok"])
+            self.assertIn("measure rightward movement", result["error"])
+            env.close.assert_called_once()
+
+    def test_linux_gameplay_software_renderer_and_localizer_reach_their_respective_workers(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            selected = root / "knight localizer"
+            env = HackerGym(game=root / "hollow_knight.x86_64", vision=root / "vision", labels=root / "labels",
+                            version=7, domain="gameplay", mesa_software=True, knight_confirmation=selected)
+            with patch("hacker_gym.sys.platform", "linux"), patch.dict(os.environ, LIBGL_ALWAYS_SOFTWARE="0"), \
+                    patch("hacker_gym.subprocess.Popen") as launch:
+                try:
+                    env._launch_episode(19, 60)
+                    encoder, worker = launch.call_args_list
+                    self.assertEqual(encoder.args[0][-2:], ["-", selected])
+                    self.assertEqual(encoder.kwargs["env"]["LIBGL_ALWAYS_SOFTWARE"], "0")
+                    self.assertEqual(worker.kwargs["env"]["LIBGL_ALWAYS_SOFTWARE"], "1")
+                    self.assertEqual(os.environ["LIBGL_ALWAYS_SOFTWARE"], "0")
+                finally:
+                    env.close()
 
     def test_reset_relaunches_an_invalid_spawn_with_the_same_seed_and_render_rate(self):
         env = HackerGym(game="game", vision="vision", labels="labels", version=7)
@@ -1390,6 +1502,13 @@ class HackerGymTests(unittest.TestCase):
             labels.write_text("changed")
             with self.assertRaisesRegex(ValueError, "do not match"):
                 checkpoint_path_inputs(run, [192.181, 63.408])
+            labels.write_text("labels")
+            (evidence / "demo.json").unlink()
+            digest = "a" * 64
+            (evidence / "portable.json").write_text(json.dumps(dict(**item, schemaVersion=1, datasetSHA256=digest)))
+            self.assertEqual(checkpoint_path_inputs(run, [192.181, 63.408], digest), (labels, connections))
+            with self.assertRaisesRegex(ValueError, "different expert dataset"):
+                checkpoint_path_inputs(run, [192.181, 63.408], "b" * 64)
 
     def test_signed_alignment_rewards_physical_motion(self):
         score = EpisodeScore(frame())

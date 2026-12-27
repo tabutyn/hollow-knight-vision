@@ -33,6 +33,164 @@ internal static class HackerAtlasArchiveTests
 
     public static void TestRoadInspectionUsesSavedRoomAndAuthoredGraph() => CheckRoadInspection();
 
+    public static void TestOpensMacArchiveAndRetainsItsGeometry()
+    {
+        using var workspace = new Fixture();
+        var source = Path.Combine(workspace.Root, "Mac Atlas");
+        Directory.CreateDirectory(source);
+        var first = Guid.NewGuid();
+        var second = Guid.NewGuid();
+        var doorway = Guid.NewGuid();
+        var profile = new SaveProfileAtlas(2, Guid.NewGuid());
+        var manifest = Path.Combine(source, "hacker.json");
+        var pixels = TexturedFrame(256, 256, 17);
+        PngWriter.Write(pixels, Path.Combine(source, "first.png"));
+        PngWriter.Write(TexturedFrame(256, 256, 18), Path.Combine(source, "second.png"));
+        File.WriteAllText(manifest, JsonSerializer.Serialize(new
+        {
+            version = 1, registrationCount = 42, createdAt = 123.5, profile = new { slot = profile.Slot, id = profile.Id },
+            anchors = new Dictionary<string, int[]> { ["Tutorial_01"] = [120, 30], ["Town"] = [200, -50] },
+            floorAlignedConnectionIDs = new[] { doorway },
+            roomPositionOverrides = new Dictionary<Guid, int[]> { [first] = [400, -100] },
+            rooms = new[]
+            {
+                new { id = first, sceneName = "Tutorial_01", position = new[] { -64, 12 },
+                    bounds = new[] { new[] { -256, 0 }, new[] { 256, 256 } },
+                    pathCalibration = (object?)new { scene = "Tutorial_01", origin = new[] { 5, -2 }, scale = new[] { 8, 7 } },
+                    tiles = new[] { new { id = -42, filename = "first.png", bounds = new[] { new[] { -256, 0 }, new[] { 256, 256 } } } } },
+                new { id = second, sceneName = "Town", position = new[] { 200, -50 },
+                    bounds = new[] { new[] { 0, 0 }, new[] { 256, 256 } }, pathCalibration = (object?)null,
+                    tiles = new[] { new { id = 0, filename = "second.png", bounds = new[] { new[] { 0, 0 }, new[] { 256, 256 } } } } }
+            },
+            connections = new[] { new { id = doorway, fromRoomID = first, toRoomID = second,
+                fromSide = "right", toSide = "left", fromCoordinate = 22, toCoordinate = 30 } }
+        }));
+        var zipPath = Path.Combine(workspace.Root, "mac.zip");
+        using (var zip = ZipFile.Open(zipPath, ZipArchiveMode.Create))
+        {
+            foreach (var file in Directory.GetFiles(source))
+                zip.CreateEntryFromFile(file, $"Outer/Mac Atlas/{Path.GetFileName(file)}");
+            zip.CreateEntry("__MACOSX/Outer/Mac Atlas/hacker.json");
+        }
+
+        foreach (var input in new[] { source, manifest, zipPath })
+        {
+            var (archive, savedProfile) = HackerAtlasArchiveStore.OpenFile(input);
+            Check(savedProfile == profile && archive.RegistrationCount == 42
+                && archive.CreatedAt == new DateTimeOffset(2001, 1, 1, 0, 2, 3, 500, TimeSpan.Zero),
+                "The Swift profile and epoch must retain their original values.");
+            var room = archive.Rooms.Single(item => item.Id == first);
+            Check(room.CameraAnchor == new AtlasPoint(120, 30) && room.Position == new AtlasPoint(-64, 12)
+                && room.Tiles.Single().Coordinate == new AtlasTileCoordinate(-1, 0)
+                && room.Tiles.Single().Image.Pixels.SequenceEqual(pixels.Pixels), "The macOS tile and anchor must be exact.");
+            Check(room.TerrainProjection?.WorldToAtlas(new(1, 2), new(400, -100)) == new AtlasPoint(413, -88)
+                && archive.Rooms.Single(item => item.Id == second).TerrainProjection is null,
+                "Preserve measured calibration and keep an uncalibrated room explicitly unknown.");
+            var pipeline = HackerAtlasPipeline.FromArchive(archive);
+            var snapshot = pipeline.Snapshot();
+            var layout = HackerRoomLayout.Make(snapshot.Rooms, snapshot.Connections);
+            var defaultPosition = layout.Positions.GetValueOrDefault(first, room.Position);
+            var offset = archive.RoomOffsets["Tutorial_01"];
+            Check(new AtlasPoint(defaultPosition.X + offset.X, defaultPosition.Y + offset.Y) == new AtlasPoint(400, -100)
+                && archive.Connections.Single().HasGroundedAlignment, "Restore manual placement and measured doorway height.");
+        }
+        var native = Path.Combine(workspace.Root, "converted.zip");
+        var loaded = HackerAtlasArchiveStore.OpenFile(zipPath);
+        HackerAtlasArchiveStore.SaveFile(native, loaded.Archive, loaded.Profile);
+        var reopened = HackerAtlasArchiveStore.OpenFile(native).Archive;
+        Check(reopened.Rooms.Single(item => item.Id == second).TerrainProjection is null
+            && reopened.Rooms.Single(item => item.Id == first).Tiles.Single().Image.Pixels.SequenceEqual(pixels.Pixels),
+            "Saving a Linux copy must retain the imported raster even for a mixed calibration archive.");
+        var macState = Path.Combine(workspace.Root, "Coordinated route.zip");
+        HackerAtlasArchiveStore.SaveMacState(macState, reopened, loaded.Profile);
+        Throws<IOException>(() => HackerAtlasArchiveStore.SaveMacState(macState, reopened, loaded.Profile));
+        using (var output = ZipFile.OpenRead(macState))
+        {
+            var metadata = output.Entries.Single(entry => entry.Name == "state.json");
+            using var stateStream = metadata.Open();
+            using var stateDocument = JsonDocument.Parse(stateStream);
+            var state = stateDocument.RootElement;
+            var id = state.GetProperty("id").GetGuid().ToString("D").ToUpperInvariant();
+            Check(metadata.FullName == $"{id}/state.json" && state.GetProperty("name").GetString() == "Coordinated route"
+                && state.GetProperty("createdAt").GetDouble() > 0, "Export a named state using Swift's folder and date conventions.");
+            using var worldStream = output.GetEntry($"{id}/world/hacker.json")!.Open();
+            using var world = JsonDocument.Parse(worldStream);
+            var macArchive = world.RootElement;
+            var macTile = macArchive.GetProperty("rooms")[0].GetProperty("tiles")[0];
+            Check(macArchive.GetProperty("floorAlignedConnectionIDs")[0].GetGuid() == doorway
+                && macArchive.GetProperty("connections")[0].GetProperty("fromRoomID").GetGuid() == first
+                && macTile.GetProperty("id").GetInt64() == 0
+                && output.GetEntry($"{id}/world/{macTile.GetProperty("filename").GetString()}") is not null,
+                "Use Swift's exact keys for doorway evidence and include each referenced PNG.");
+        }
+        var extracted = Path.Combine(workspace.Root, "extracted");
+        ZipFile.ExtractToDirectory(macState, extracted);
+        var exported = HackerAtlasArchiveStore.OpenFile(Directory.GetDirectories(extracted).Single());
+        Check(exported.Profile == profile && exported.Archive.Connections.SequenceEqual(reopened.Connections)
+            && exported.Archive.RoomOffsets["Tutorial_01"] == reopened.RoomOffsets["Tutorial_01"]
+            && exported.Archive.Rooms.Single(item => item.Id == first).Tiles.Single().Image.Pixels.SequenceEqual(pixels.Pixels),
+            "The Mac state restores the profile, doorway, manual position and exact room pixels.");
+        var resumed = HackerAtlasPipeline.FromArchive(reopened);
+        _ = Integrate(resumed, "Town", -8, 1);
+        Check(resumed.Snapshot().Rooms.Single(item => item.Id == second).TerrainProjection is { IsValid: true },
+            "A new playable observation can calibrate an imported room.");
+        var broken = File.ReadAllText(manifest).Replace("first.png", "../first.png", StringComparison.Ordinal);
+        File.WriteAllText(manifest, broken);
+        Throws<InvalidDataException>(() => HackerAtlasArchiveStore.OpenFile(manifest));
+    }
+
+    public static void TestRebuildUsesExactVisualFramesAndPortableArchive()
+    {
+        using var workspace = new Fixture();
+        var recorder = new InputPathRecorder();
+        var recordingId = Guid.NewGuid();
+        var firstSession = Guid.NewGuid();
+        Check(recorder.Start(1, id: recordingId, visualArchiveRoot: workspace.Root), "The recording did not start.");
+        AppendFrame("First", firstSession, 7, 7, 2);
+        AppendFrame("Wrong marker", firstSession, 8, 81, 2.5);
+        AppendFrame("Next room", firstSession, 9, 9, 3);
+        AppendFrame("Different session", Guid.NewGuid(), 1, 1, 3.5);
+        var recording = recorder.Stop(4) ?? throw new InvalidOperationException("No recording was saved.");
+        var path = new RecordedInputPathStore(workspace.Root).Save(recording);
+
+        var capture = HackerAtlasCapture.Rebuild(path);
+        var map = capture.Snapshot();
+        Check(map.KnownScenes.SequenceEqual(new[] { "Different session", "First", "Next room" }),
+            "Only frames with valid pixel and telemetry markers may be rebuilt.");
+        var connector = map.Connections.Single();
+        Check(map.Rooms.Single(room => room.Id == connector.FromRoomId).SceneName == "First"
+            && map.Rooms.Single(room => room.Id == connector.ToRoomId).SceneName == "Next room",
+            "A recording must not infer a doorway across receiver sessions.");
+
+        var profile = new SaveProfileAtlas(2, Guid.NewGuid());
+        var archivePath = Path.Combine(workspace.Root, "portable.zip");
+        var offsets = new Dictionary<string, AtlasPoint> { ["First"] = new(20, -30) };
+        var archive = capture.Archive(offsets);
+        HackerAtlasArchiveStore.SaveFile(archivePath, archive, profile);
+        Throws<IOException>(() => HackerAtlasArchiveStore.SaveFile(archivePath, archive));
+        var opened = HackerAtlasArchiveStore.OpenFile(archivePath);
+        Check(opened.Profile == profile && opened.Archive.RoomOffsets["First"] == offsets["First"]
+            && opened.Archive.Rooms.Select(room => room.Id).SequenceEqual(archive.Rooms.Select(room => room.Id)),
+            "Portable archives must retain their profile, room placement and original map after an overwrite attempt.");
+
+        void AppendFrame(string scene, Guid session, int measuredFrame, int pixelFrame, double time)
+        {
+            var image = TexturedFrame(640, 360, measuredFrame);
+            var checksum = 0x5a ^ (pixelFrame & 255) ^ ((pixelFrame >> 8) & 255) ^ ((pixelFrame >> 16) & 255);
+            var marker = 0xd3UL | ((ulong)pixelFrame << 8) | ((ulong)checksum << 32);
+            for (var bit = 0; bit < 40; bit++)
+            for (var y = 0; y < 6; y++)
+            {
+                var value = ((marker >> bit & 1) == 1) == (y < 3) ? (byte)255 : (byte)0;
+                for (var x = 3 * bit; x < 3 * bit + 3; x++)
+                    image.Pixels.AsSpan(y * image.Stride + x * 4, 3).Fill(value);
+            }
+            var sample = Prepare(scene, 0, measuredFrame, new HackerFramePreparer()).Sample with { SessionId = session };
+            recorder.RecordGroundTruth(sample, time);
+            recorder.RecordVisualFrame(image, time, time, 1, measuredFrame);
+        }
+    }
+
     public static void CheckRoadInspection(string? host = null)
     {
         using var workspace = new Fixture();

@@ -11,7 +11,7 @@ public sealed record GameTextReviewOptions(bool Enabled = false, string Model = 
 }
 
 /// <summary>Processes resident-model work in order on the reader's dispatcher.</summary>
-public sealed class GameTextReviewSession(GameTextReader reader, LocalThinkingClient client)
+public sealed class GameTextReviewSession(GameTextReader reader, LocalThinkingClient client, bool reviewSavedText = false)
 {
     private readonly GameTextCleanup cleanup = new(client);
     private readonly HashSet<string> attempted = new(StringComparer.Ordinal);
@@ -21,7 +21,7 @@ public sealed class GameTextReviewSession(GameTextReader reader, LocalThinkingCl
     public async Task<TimeSpan> ReviewAsync(GameTextReviewOptions options, Action<string?> status, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        if (!options.Enabled || !reader.Enabled)
+        if (!options.Enabled || (!reader.Enabled && !reviewSavedText))
         {
             status(null);
             return TimeSpan.FromSeconds(3);

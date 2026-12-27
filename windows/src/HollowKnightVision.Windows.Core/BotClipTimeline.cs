@@ -10,11 +10,13 @@ public sealed class BotClipTimeline
     private readonly BotCaptureReviewFrame[] stills;
     private readonly Dictionary<ulong, BotCaptureReviewFrame[]> observations;
     private readonly IReadOnlyList<InputPathStateChange>? inputStates;
+    private readonly Dictionary<(ulong Generation, double CapturedAt), BotRecordedDecision>? decisions;
     private readonly double[] offsets;
 
     private BotClipTimeline(VisualReplayArchiveReader? archive, VisualReplayFrame[] sources,
         BotCaptureReviewFrame[] stills, Dictionary<ulong, BotCaptureReviewFrame[]> observations, double[] offsets,
-        double duration, IReadOnlyList<InputPathStateChange>? inputStates)
+        double duration, IReadOnlyList<InputPathStateChange>? inputStates,
+        Dictionary<(ulong Generation, double CapturedAt), BotRecordedDecision>? decisions)
     {
         this.archive = archive;
         this.sources = sources;
@@ -22,6 +24,7 @@ public sealed class BotClipTimeline
         this.observations = observations;
         this.offsets = offsets;
         this.inputStates = inputStates;
+        this.decisions = decisions;
         Duration = duration;
     }
 
@@ -29,29 +32,49 @@ public sealed class BotClipTimeline
     public double Duration { get; }
     public bool UsesSourceFrames => sources.Length > 0;
 
-    public static BotClipTimeline Open(string folder, string inputPaths, CancellationToken cancellationToken = default)
+    public static BotClipTimeline Open(string folder, string inputPaths, CancellationToken cancellationToken = default) =>
+        Open(folder, inputPaths, null, cancellationToken);
+
+    public static BotClipTimeline OpenEvaluation(BotEvaluationArchive evaluation, CancellationToken cancellationToken = default) =>
+        Open(evaluation.Folder, evaluation.Folder, evaluation, cancellationToken);
+
+    private static BotClipTimeline Open(string folder, string inputPaths, BotEvaluationArchive? evaluation,
+        CancellationToken cancellationToken)
     {
-        var (manifest, evidence, inputs) = BotCaptureSession.ReadReviewEvidence(folder, cancellationToken, replayRoot: inputPaths);
+        var (manifest, evidence, inputs) = BotCaptureSession.ReadReviewEvidence(folder, cancellationToken, replayRoot: inputPaths,
+            reviewEvaluation: evaluation is not null);
         var stills = evidence.Select(item => item.Frame).Where(item => item.ImageFile is not null)
             .OrderBy(item => item.Offset).ToArray();
         var duration = double.IsFinite(manifest.Duration) && manifest.Duration > 0 ? manifest.Duration : 0;
         VisualReplayArchiveReader? archive = null;
         VisualReplayFrame[] sources = [];
-        if (manifest is { Status: "completed", SchemaVersion: 1 or BotRecordingContract.SchemaVersion }
-            && double.IsFinite(manifest.StartedAt) && duration > 0)
+        if ((evaluation is not null || manifest is { Status: "completed", SchemaVersion: 1 or BotRecordingContract.SchemaVersion })
+            && double.IsFinite(manifest.StartedAt) && (evaluation is not null || duration > 0))
         {
             try
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                var replayId = manifest.ReplayId ?? manifest.Id;
-                var linkedRoot = BotBlockadeReplaySource.LinkedRoot(folder, replayId);
-                var replayRoot = linkedRoot is not null && File.Exists(Path.Combine(linkedRoot, $"frames-{replayId:D}", "manifest.json"))
-                    ? linkedRoot : inputPaths;
-                archive = VisualReplayArchiveReader.OpenClipFrames(replayRoot, replayId);
-                sources = archive.Manifest.Frames.Where(frame => VisualReplayArchiveReader.IsFrameFileName(frame)
-                    && frame.CaptureTimestamp >= manifest.StartedAt && frame.CaptureTimestamp - manifest.StartedAt <= duration)
-                    .OrderBy(frame => frame.CaptureTimestamp).ToArray();
-                if (!sources.Any(frame => File.Exists(Path.Combine(archive.DirectoryPath, frame.FileName!)))) sources = [];
+                if (evaluation is not null)
+                {
+                    archive = evaluation.VisualFrames is { } frames
+                        ? new VisualReplayArchiveReader(folder, frames, manifest.Id, requireComplete: false)
+                        : VisualReplayArchiveReader.OpenClipFrames(folder, manifest.Id);
+                }
+                else
+                {
+                    var replayId = manifest.ReplayId ?? manifest.Id;
+                    var linkedRoot = BotBlockadeReplaySource.LinkedRoot(folder, replayId);
+                    var replayRoot = linkedRoot is not null && File.Exists(Path.Combine(linkedRoot, $"frames-{replayId:D}", "manifest.json"))
+                        ? linkedRoot : inputPaths;
+                    archive = VisualReplayArchiveReader.OpenClipFrames(replayRoot, replayId);
+                }
+                if (archive is not null)
+                {
+                    sources = archive.Manifest.Frames.Where(frame => VisualReplayArchiveReader.IsFrameFileName(frame)
+                        && frame.CaptureTimestamp >= manifest.StartedAt && frame.CaptureTimestamp - manifest.StartedAt <= duration)
+                        .OrderBy(frame => frame.CaptureTimestamp).ToArray();
+                    if (!sources.Any(frame => File.Exists(Path.Combine(archive.DirectoryPath, frame.FileName!)))) sources = [];
+                }
             }
             catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or JsonException)
             {
@@ -65,7 +88,8 @@ public sealed class BotClipTimeline
             .ToDictionary(group => group.Key, group => group.Select(item => item.Frame).OrderBy(frame => frame.Offset).ToArray())
             : new Dictionary<ulong, BotCaptureReviewFrame[]>();
         var buttons = inputs.Count == manifest.InputEventCount ? BuildInputStates(inputs, manifest.StartedAt) : null;
-        return new(archive, sources, stills, byGeneration, offsets, Math.Max(duration, offsets.LastOrDefault()), buttons);
+        var decisions = evaluation?.ReadDecisions(cancellationToken);
+        return new(archive, sources, stills, byGeneration, offsets, Math.Max(duration, offsets.LastOrDefault()), buttons, decisions);
     }
 
     public double Offset(int index) => offsets[index];
@@ -82,12 +106,16 @@ public sealed class BotClipTimeline
         var offset = Offset(index);
         if (!observations.TryGetValue(sources[index].CaptureGeneration, out var samples)) return null;
         var sample = LastAtOrBefore(samples.Length, index => samples[index].Offset, offset);
-        return sample >= 0 && offset - samples[sample].Offset <= BotRecordingContract.MaximumCaptureAge
+        var maximumAge = decisions is null ? BotRecordingContract.MaximumCaptureAge : 0;
+        return sample >= 0 && offset - samples[sample].Offset <= maximumAge
             ? samples[sample] : null;
     }
 
     public BgraFrame ReadSourceFrame(int index) => archive!.ReadImage(sources[index]);
     public string StillPath(int index) => stills[index].ImageFile!;
+    public BotRecordedDecision? Decision(int index) => UsesSourceFrames && decisions is not null
+        && decisions.TryGetValue((sources[index].CaptureGeneration, sources[index].CaptureTimestamp), out var decision)
+        ? decision : null;
 
     public InputButtons? HeldButtons(int index)
     {

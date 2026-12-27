@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+script=$(realpath -- "${BASH_SOURCE[0]}")
+vision=$(realpath -e -- "${HKV_VISION:-$HOME/.local/bin/hollow-knight-vision}")
+package=$(dirname -- "$vision")
+root=${HNV_TRAINING_ROOT:-"${XDG_DATA_HOME:-$HOME/.local/share}/HNV-Training"}
+if [[ ! -d "$root/library" ]]; then
+  echo "Missing isolated training library at $root/library." >&2
+  exit 1
+fi
+if [[ ${1:-} == desktop && $# == 1 ]]; then
+  exec "$package/hollow-knight-vision-desktop" --support "$root/library"
+fi
+python=$("$package/training/setup-training.sh" --bot-python)
+export OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
+export PYTHONPATH="$package/training/BotPython"
+exec "$python" -B "$(dirname -- "$script")/gym_workers.py" --vision "$vision" --root "$root" "$@"

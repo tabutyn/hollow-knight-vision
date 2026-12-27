@@ -312,8 +312,11 @@ internal static class HackerGymObservationTests
             var links = Path.Combine(root.FullName, "links.json");
             File.WriteAllText(links, """{"rooms":{},"scenes":{}}""");
             var points = Path.Combine(root.FullName, "points.json");
-            File.WriteAllText(points, JsonSerializer.Serialize(new[] { (0d,0d), (15d,0d), (15d,100d) }
-                .Select((p, i) => new { number = i+1, id = Guid.NewGuid(), scene = "Tutorial_01", world = new[] { p.Item1,p.Item2 } })));
+            var store = new AtlasWaypointStore(points);
+            var pins = new[] { new AtlasPoint(0, 0), new(15, 0), new(15, 100) }
+                .Select((point, i) => new AtlasWaypoint(Guid.NewGuid(), "Tutorial_01", i + 1, point)).ToArray();
+            store.Update(store.Load(), pins);
+            if (!store.Load().SequenceEqual(pins)) throw new InvalidOperationException("The desktop waypoint store lost world coordinates.");
             var names = BotPolicyContract.Names(BotPolicyContract.CameraVelocityVersion)!;
             int[] sizes = [3,3,2,2,2,2,2,2,2];
             int[] expected = [2,1,1,0,1,0,1,0,1];
@@ -343,6 +346,34 @@ internal static class HackerGymObservationTests
                 || rows[1].GetProperty("status").GetString() != "acting" || !rows[1].GetProperty("buttons").Deserialize<int[]>()!.SequenceEqual(expected)
                 || rows[2].GetProperty("status").GetString() != "no-target-floor")
                 throw new InvalidOperationException($"Waypoint arrival, retarget or nine-head output differs: {response}");
+            var ground = new GroundTruthLineStore(Path.Combine(root.FullName, "labels.json")).Load();
+            var calibration = new AtlasPathCalibration("waypoint-room", "Tutorial_01", default, new(20, 20));
+            var graph = AuthoredAtlasGraph.Build(ground, calibration, new(links));
+            var offset = new AtlasPoint(400, 600);
+            var placement = new HackerObjectivePlacement("Tutorial_01", offset, calibration.Scale, graph);
+            if (AtlasWaypoint.SnapToGround(new(700, 600 + graph.KnightHeight), 2, placement) != pins[1].World)
+                throw new InvalidOperationException("A waypoint clicked on the raised path must save grounded room coordinates.");
+            var visit = new BotHackerVisit(ground, new(links), includeThinkingRoutes: true);
+            var playback = new BotWaypointPlayback(pins[1], BotTraverseActor.Load(root.FullName, 720000));
+            var moving = ReadLive(sample, .1);
+            if (moving.Update.Decision is not { } move || !move.Action.Values.SequenceEqual(expected) || move.Deadline <= .101)
+                throw new InvalidOperationException("Live seeking did not issue the same nine physical controls as Gym.");
+            var arriving = ReadLive(Frame(1, 15, 640, 360), .2);
+            if (arriving.StopReason != "waypoint-arrived" || arriving.Update.Decision is not null)
+                throw new InvalidOperationException("Grounded live arrival must stop without a control decision.");
+            var stale = ReadLive(sample, .3, .9);
+            if (stale.Update.Decision is not null) throw new InvalidOperationException("A stale frame extended the waypoint lease.");
+
+            (BotPlaybackUpdate Update, string? StopReason) ReadLive(ReceiverGroundTruthSample camera, double captured, double? now = null)
+            {
+                camera = camera with { Actors = camera.Actors! with { HeroHealth = 5 }, AtlasGameplayActive = true };
+                var image = new BgraFrame(640, 360, 640 * 4, new byte[640 * 360 * 4], camera.UnityFrame, DateTimeOffset.UtcNow);
+                var marker = HackerFrameSynchronizer.Key(camera.UnityFrame);
+                var match = new HackerMatchedFrame(new(marker, image, captured, true), camera, captured);
+                var row = visit.Observe(new(640, 360), marker, camera, new(captured, captured, 1, 1, 0),
+                    InputButtons.None, 1, objective: pins[1].Objective);
+                return playback.Evaluate(row, match, visit, InputButtons.None, now ?? captured + .001);
+            }
             var saved = JsonSerializer.Deserialize<GymSavedWaypoint[]>(File.ReadAllText(points), Json)!;
             var hit = new GymWaypointContact(4, 298, 0, 300, 0, 2);
             var receipt = new GymWaypointReceipt(saved[1].Id, hit);
@@ -374,6 +405,53 @@ internal static class HackerGymObservationTests
                 try { invalid.Verify(saved[1].Id, 0, 6, 5); }
                 catch (InvalidDataException) { continue; }
                 throw new InvalidOperationException("Invalid waypoint receipt was accepted.");
+            }
+        }
+        finally { root.Delete(recursive: true); }
+    }
+
+    internal static void TestCompactTraverseReflectsBeforeProjection()
+    {
+        var root = Directory.CreateTempSubdirectory("hkv-compact-traverse-");
+        try
+        {
+            var names = BotPolicyContract.Names(BotPolicyContract.CameraVelocityVersion)!.ToArray();
+            var rawWidth = names.Length * BotRecordingContract.HistoryLength;
+            var road = rawWidth - names.Length + Array.IndexOf(names, "road_dx");
+            var features = new float[rawWidth];
+            features[road] = -.5f;
+            var full = BotTraverseActor.Load(WriteActor("full", null), 1234);
+            var compact = BotTraverseActor.Load(WriteActor("compact", [road]), 1234);
+            var greedy = compact.Greedy(features);
+            if (!greedy.SequenceEqual(full.Greedy(features)) || greedy[0] != 1 || greedy[2] != 0)
+                throw new InvalidOperationException("Compact Traverse did not read its saved raw input column.");
+            var left = new ThinkingRoute("Pass", new(-60, 0), new(-20, 0), new(-.5, .7, .1, .4, true));
+            var reflected = compact.Decide(features, left, "Pass", new(0, 0), 5, 0);
+            if (!reflected.SequenceEqual(full.Decide(features, left, "Pass", new(0, 0), 5, 0))
+                || reflected[0] != 1 || reflected[2] != 1)
+                throw new InvalidOperationException("Compact Traverse must reflect the full history before selecting columns.");
+            try { _ = BotTraverseActor.Load(WriteActor("duplicate", [road, road]), 1234); }
+            catch (InvalidDataException) { return; }
+            throw new InvalidOperationException("Compact Traverse accepted a duplicate column.");
+
+            string WriteActor(string name, int[]? columns)
+            {
+                var inputSize = columns?.Length ?? rawWidth;
+                var slot = columns is null ? road : 0;
+                var weights = new float[inputSize * 20];
+                weights[inputSize + slot] = -1;
+                weights[2 * inputSize + slot] = 1;
+                weights[6 * inputSize + slot] = -1;
+                weights[7 * inputSize + slot] = 1;
+                var path = Path.Combine(root.FullName, name + ".json");
+                File.WriteAllText(path, JsonSerializer.Serialize(new
+                {
+                    schemaVersion = columns is null ? 1 : 2, observationSchemaVersion = BotPolicyContract.CameraVelocityVersion,
+                    featureNames = names, historyLength = BotRecordingContract.HistoryLength, actionSizes = BotTraverseActor.HeadSizes,
+                    inputColumns = columns, traverseInputFrame = "frontierRelative", sourceCheckpointSHA256 = new string('0', 64),
+                    layers = new[] { new { inputSize, outputSize = 20, weights, biases = new float[20], activation = "linear" } }
+                }));
+                return path;
             }
         }
         finally { root.Delete(recursive: true); }

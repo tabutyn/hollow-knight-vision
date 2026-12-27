@@ -58,7 +58,7 @@ public static class GameplayGymObservationEncoder
                 row = row.WithSharedHackerPath(authored);
             if (row is null) history.Reset();
             var vector = row is null ? null : history.Append(row, previous, now, allowMaskedKnight);
-            var visibleHealth = row?.AtlasView?.Health;
+            var visibleHealth = row?.MeasuredHealth;
             var reply = new Reply(result.Issues, route.ObjectiveReachable, row?.KnightSource ?? "missing",
                 row?.DetectedTerrain?.Floors.Count ?? 0, row?.DetectedTerrain?.Walls.Count ?? 0,
                 row?.AtlasView is not null, visibleHealth.HasValue, crawlidActive,
@@ -102,8 +102,13 @@ public static class GameplayGymObservationEncoder
     {
         if (detectorDirectory is not null) return ([detectorDirectory], []);
         var artifacts = new LabelingModelVersionStore(Path.Combine(supportRoot, "models-v1")).ActiveModelArtifacts();
+        if (artifacts.Count == 0 && OperatingSystem.IsLinux())
+        {
+            var bundled = Path.Combine(AppContext.BaseDirectory, "models", "shared-object-model");
+            if (File.Exists(Path.Combine(bundled, "training.json"))) return ([bundled], []);
+        }
         if (artifacts.Count == 0)
-            throw new InvalidDataException("Game Play Gym requires an active Windows ONNX detector.");
+            throw new InvalidDataException("Game Play Gym requires an active ONNX detector.");
         return (artifacts.Select(artifact => Path.GetDirectoryName(artifact.ModelPath)!).ToArray(), artifacts);
     }
 

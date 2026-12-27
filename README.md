@@ -1,6 +1,6 @@
 # Hollow Knight Vision
 
-Hollow Knight Vision is an MIT-licensed desktop vision and mapping tool for macOS and Windows. It captures a local Hollow Knight window, recognizes gameplay objects, builds room atlases, edits ground truth, records repeatable routes, and trains updated object detectors from labels made inside the app.
+Hollow Knight Vision is an MIT-licensed desktop vision and mapping tool for macOS and Windows, with a Linux desktop and training port in progress. It captures a local Hollow Knight window, recognizes gameplay objects, builds room atlases, edits ground truth, records repeatable routes, and trains updated object detectors from labels made inside the app.
 
 The repository contains source code, contracts, calibration metadata, and a seven-class ONNX detector. The policy documentation includes a tablet screenshot and short decision traces. Full capture sessions, labels, and training datasets stay in local application data or ignored artifact directories. Hollow Knight and its visual assets belong to Team Cherry.
 
@@ -8,6 +8,7 @@ The repository contains source code, contracts, calibration metadata, and a seve
 
 - `macos/` — SwiftUI app, Core ML training workflow, telemetry mod, and tests.
 - `windows/` — WPF app, Win32 capture, ONNX Runtime inference, CPU training, and tests.
+- `linux/` — Avalonia desktop, command-line host packaging, X11 capture test, and trainer setup.
 - `models/shared-object-model/` — distributable ONNX detector and model card.
 
 ## Build
@@ -33,6 +34,8 @@ cd windows
 ```
 
 See [macOS instructions](macos/README.md) and [Windows instructions](windows/README.md) for capture permissions, the optional telemetry receiver, training setup, and readiness checks.
+
+The Linux desktop and command-line host share the Windows vision core and Python trainers. [Linux build and training instructions](linux/README.md)
 
 For repeatable modded-game experiments, see the [recording and replay audit](MODDED_REPLAY_AUDIT.md).
 It documents current Windows replay integration gaps, Mac Auto Save reset behavior,

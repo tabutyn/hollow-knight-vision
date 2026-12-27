@@ -31,7 +31,7 @@ public sealed record BotTrialCommand(BotTrialCommandKind Kind, string? FileName 
 
 public sealed record BotTrialReply(bool Accepted, string? Issue = null, JsonElement? Status = null);
 
-/// <summary>Local command transport for a single opted-in Windows desktop in the current logon session.</summary>
+/// <summary>Local command transport for an opted-in desktop in the current Windows session or X11 display.</summary>
 public sealed class BotTrialControl : IAsyncDisposable
 {
     private const int MaxCommandBytes = 1024;
@@ -39,15 +39,36 @@ public sealed class BotTrialControl : IAsyncDisposable
     private static readonly UTF8Encoding Utf8 = new(false, true);
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     private readonly CancellationTokenSource lifetime = new();
+    private readonly Mutex? listenerRegistration;
     private readonly Task worker;
 
     public BotTrialControl(Func<BotTrialCommand, CancellationToken, Task<BotTrialReply>> dispatch) : this(dispatch, LocalPipe()) { }
 
     internal BotTrialControl(Func<BotTrialCommand, CancellationToken, Task<BotTrialReply>> dispatch, string pipeName)
     {
-        var pipe = new NamedPipeServerStream(pipeName, PipeDirection.InOut, 1, PipeTransmissionMode.Byte,
-            PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
-        worker = Task.Run(() => AcceptCommandsAsync(pipe, dispatch, lifetime.Token));
+        // On Unix a second NamedPipeServerStream can replace the first server's socket path.
+        if (OperatingSystem.IsLinux())
+        {
+            listenerRegistration = new Mutex(initiallyOwned: false, pipeName + ".Listener", out var created);
+            if (!created)
+            {
+                listenerRegistration.Dispose();
+                lifetime.Dispose();
+                throw new IOException("Another Vision desktop is already listening on this display.");
+            }
+        }
+        try
+        {
+            var pipe = new NamedPipeServerStream(pipeName, PipeDirection.InOut, 1, PipeTransmissionMode.Byte,
+                PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+            worker = Task.Run(() => AcceptCommandsAsync(pipe, dispatch, lifetime.Token));
+        }
+        catch
+        {
+            listenerRegistration?.Dispose();
+            lifetime.Dispose();
+            throw;
+        }
     }
 
     public static Task<BotTrialReply> SendAsync(string command, CancellationToken cancellationToken = default) =>
@@ -73,7 +94,11 @@ public sealed class BotTrialControl : IAsyncDisposable
     {
         lifetime.Cancel();
         try { await worker.ConfigureAwait(false); }
-        finally { lifetime.Dispose(); }
+        finally
+        {
+            listenerRegistration?.Dispose();
+            lifetime.Dispose();
+        }
     }
 
     private static async Task AcceptCommandsAsync(NamedPipeServerStream pipe,
@@ -114,6 +139,14 @@ public sealed class BotTrialControl : IAsyncDisposable
 
     private static string LocalPipe()
     {
+        if (OperatingSystem.IsLinux())
+        {
+            var display = Environment.GetEnvironmentVariable("DISPLAY");
+            if (string.IsNullOrWhiteSpace(display))
+                throw new ArgumentException("Run trial control with DISPLAY set to Vision's X11 or XWayland display.");
+            var scope = $"linux/{Environment.UserName}/{display}";
+            return "HollowKnightVision.BotTrial." + Convert.ToHexString(SHA256.HashData(Utf8.GetBytes(scope)))[..20];
+        }
         using var process = Process.GetCurrentProcess();
         var account = FormattableString.Invariant($"{Environment.UserDomainName}/{Environment.UserName}/{process.SessionId}");
         var key = Convert.ToHexString(SHA256.HashData(Utf8.GetBytes(account)))[..20];

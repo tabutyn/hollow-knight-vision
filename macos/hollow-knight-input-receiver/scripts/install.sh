@@ -14,13 +14,17 @@ while [ "$#" -gt 0 ]; do
   esac
   shift
 done
-[ -n "$game" ] || { echo "--game /path/to/hollow_knight.app is required" >&2; exit 2; }
-managed="$game/Contents/Resources/Data/Managed"
+[ -n "$game" ] || { echo "--game requires a Hollow Knight installation directory" >&2; exit 2; }
+if [ -x "$game/hollow_knight.x86_64" ]; then
+  managed="$game/hollow_knight_Data/Managed"
+else
+  managed="$game/Contents/Resources/Data/Managed"
+fi
 mods="$managed/Mods"
 mod_dir="$mods/HollowKnightVisionInputReceiver"
 target="$mod_dir/HollowKnightVisionInputReceiver.dll"
 backup_root="$mods/.hkv-input-receiver-backups"
-[ -f "$managed/Assembly-CSharp.dll" ] || { echo "Not a Hollow Knight app: $managed/Assembly-CSharp.dll missing" >&2; exit 2; }
+[ -f "$managed/Assembly-CSharp.dll" ] || { echo "Not a complete Hollow Knight installation: $managed/Assembly-CSharp.dll missing" >&2; exit 2; }
 
 if [ "$mode" = dry-run ]; then
   echo "DRY RUN: would install $receiver to $target"

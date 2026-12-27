@@ -27,13 +27,15 @@ internal sealed record MenuCalibrationCapture(bool SavesFrame, string? Context =
 
     internal Reply CaptureLive(HollowKnightWindow? window = null, string? supportRoot = null)
     {
-        if (!OperatingSystem.IsWindows()) return new(false, "Live menu capture requires Windows");
+        if (!OperatingSystem.IsWindows() && !OperatingSystem.IsLinux())
+            return new(false, "Live menu capture requires Windows or Linux");
         try
         {
             window ??= HollowKnightWindowLocator.FindBest();
             if (window is not { IsMinimized: false })
                 return new(false, "No visible Hollow Knight window available");
-            var frame = CpuBgraNormalizer.Normalize(new GdiWindowCapture().Capture(window, 1));
+            using var capture = new TargetWindowCapture();
+            var frame = CpuBgraNormalizer.Normalize(capture.Capture(window, 1));
             supportRoot ??= AutoNavigationRunner.LiveStartupStencilEvidenceProvider.DefaultSupportRoot;
             var provider = AutoNavigationRunner.LiveStartupStencilEvidenceProvider.CreateDefault(supportRoot,
                 allowFallback: false, allowCalibrationWrites: false);

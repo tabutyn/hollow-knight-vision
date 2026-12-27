@@ -5,7 +5,7 @@ namespace HollowKnightVision.Windows.Core;
 /// <summary>A playthrough identity stays distinct when a slot is cleared and reused.</summary>
 public sealed record SaveProfileAtlas(int Slot, Guid Id)
 {
-    private const string Filename = "save-profile.json";
+    public const string Filename = "save-profile.json";
 
     [System.Text.Json.Serialization.JsonIgnore]
     public string Name => $"Atlas{Slot}";

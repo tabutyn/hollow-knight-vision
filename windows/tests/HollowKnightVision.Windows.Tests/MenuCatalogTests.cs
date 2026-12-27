@@ -266,6 +266,62 @@ internal static class MenuCatalogTests
         }
     }
 
+    internal static void TestCalibratedHudRequiresACompleteHealthRow()
+    {
+        const int width = 640, height = 360, x = 80, y = 26, pitch = 17, w = 10, h = 12;
+        byte[] Pattern(bool filled)
+        {
+            var values = new byte[w * h * 3];
+            for (var row = 0; row < h; row++)
+            for (var column = 0; column < w; column++)
+            {
+                var bright = filled ? (row + column * 2) % 5 > 1 : (row * 3 + column) % 7 < 3;
+                var color = (byte)(filled ? bright ? 216 : 38 : bright ? 70 : 22);
+                Array.Fill(values, color, (row * w + column) * 3, 3);
+            }
+            return values;
+        }
+
+        var full = Pattern(filled: true);
+        var empty = Pattern(filled: false);
+        var template = new HudStencilTemplate(1, "calibration", width, height, pitch,
+            [new("full", [x, y, w, h], full), new("empty", [x + pitch, y, w, h], empty)],
+            [], [0, 0, 0, 0], [], [0, 0, 0, 0]) { MinimumHealthSlots = 5 };
+
+        BgraFrame Image(int visible, int? hiddenSlot = null)
+        {
+            var pixels = new byte[width * height * 4];
+            for (var slot = 0; slot < visible; slot++)
+            {
+                if (slot == hiddenSlot) continue;
+                var mask = slot == 4 ? empty : full;
+                for (var row = 0; row < h; row++)
+                for (var column = 0; column < w; column++)
+                {
+                    var source = (row * w + column) * 3;
+                    var destination = ((y + row) * width + x + pitch * slot + column) * 4;
+                    mask.AsSpan(source, 3).CopyTo(pixels.AsSpan(destination, 3));
+                    pixels[destination + 3] = 255;
+                }
+            }
+            return new(width, height, width * 4, pixels, 1, Now);
+        }
+
+        var tracker = new HudStencilTracker(template);
+        var partial = tracker.Observe(Image(3), true, 1, 0, allowRowRecovery: false);
+        Check(partial is { EstablishesGameplay: true, HealthRowComplete: false, MeasuredHealth: null },
+            "A partial row can identify the HUD but cannot provide a health count.");
+        var complete = tracker.Observe(Image(5), true, 2, 0, allowRowRecovery: false);
+        Check(complete is { HealthRowComplete: true, MeasuredHealth: 4 },
+            "A measured empty fifth slot must count toward row coverage but not health.");
+        var gap = tracker.Observe(Image(5, hiddenSlot: 2), true, 3, 0, allowRowRecovery: false);
+        Check(gap is { HealthRowComplete: false, MeasuredHealth: null },
+            "A missing interior slot must not read as damage.");
+        var detached = tracker.Observe(Image(7, hiddenSlot: 5), true, 4, 0, allowRowRecovery: false);
+        Check(detached is { HealthRowComplete: true, MeasuredHealth: 4 },
+            "Mask-shaped scenery beyond a complete row must not invalidate the health reading.");
+    }
+
     internal static void TestClearSaveMovesBetweenSlots()
     {
         var fixture = new Fixture();

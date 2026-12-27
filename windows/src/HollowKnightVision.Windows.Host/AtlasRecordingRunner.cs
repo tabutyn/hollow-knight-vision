@@ -27,7 +27,7 @@ public static class AtlasRecordingRunner
         var telemetry = new TelemetryMonitor();
         var monitorTask = telemetry.RunAsync(receiver, cancellation.Token);
         var mosaic = new GroundTruthAtlasMosaic(pixelsPerWorldUnit);
-        var capture = new GdiWindowCapture();
+        using var capture = new TargetWindowCapture();
         var elapsed = Stopwatch.StartNew();
         long captured = 0;
         try

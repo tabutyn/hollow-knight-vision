@@ -13,7 +13,8 @@ internal static class LabelingCommandRunner
             Console.Error.WriteLine("Hollow Knight window not found; label capture does not launch it.");
             return 3;
         }
-        var frame = CpuBgraNormalizer.Normalize(new GdiWindowCapture().Capture(window, 1));
+        using var capture = new TargetWindowCapture();
+        var frame = CpuBgraNormalizer.Normalize(capture.Capture(window, 1));
         var store = new LabelingExampleStore(command.TargetPath);
         var example = store.Save(
             frame,

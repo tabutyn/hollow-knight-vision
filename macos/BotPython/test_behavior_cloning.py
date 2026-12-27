@@ -65,6 +65,39 @@ class BehaviorCloningTests(unittest.TestCase):
         marked = recording_lead_in(frames, sessions, np.zeros(15), times, [2, 5, 8, 11, 12])
         self.assertEqual(np.flatnonzero(marked).tolist(), [0, 1])
 
+    def test_start_rehearsal_uses_the_projected_reset_column(self):
+        import gymnasium as gym
+        import numpy as np
+        from stable_baselines3 import PPO
+        import torch
+        from bot_projected_ppo import ColumnExtractor
+        from train_behavior_cloning import fit_start_weights, first_actor_layer
+
+        width = dataset.HISTORY_LENGTH * dataset.FEATURE_COUNT
+        reset = width - dataset.FEATURE_COUNT + 8
+
+        class Spec(gym.Env):
+            observation_space = gym.spaces.Box(-4, 4, (width,), dtype=np.float32)
+            action_space = gym.spaces.MultiDiscrete(dataset.ACTION_SIZES)
+
+        for columns in ([0, reset], [0, reset + 1]):
+            model = PPO("MlpPolicy", Spec(), n_steps=8, batch_size=4, device="cpu", seed=42,
+                        policy_kwargs={"net_arch": {"pi": [], "vf": [8]},
+                                       "features_extractor_class": ColumnExtractor,
+                                       "features_extractor_kwargs": {"columns": columns}})
+            layer = first_actor_layer(model.policy)
+            before = layer.weight.detach().clone()
+            observations = torch.zeros((4, width))
+            actions = torch.zeros((4, 4), dtype=torch.int64)
+            fit = fit_start_weights(model, observations, actions, [0, 1], [2, 3])
+            self.assertTrue(torch.equal(before[:, 0], layer.weight[:, 0]))
+            if reset in columns:
+                self.assertLess(fit["afterNLL"], fit["beforeNLL"])
+                self.assertFalse(torch.equal(before[:, 1], layer.weight[:, 1]))
+            else:
+                self.assertIsNone(fit)
+                self.assertTrue(torch.equal(before, layer.weight))
+
     def test_fight_labels_stop_at_visibility_segment_and_clip_boundaries(self):
         import numpy as np
         from train_behavior_cloning import fighting_frames
