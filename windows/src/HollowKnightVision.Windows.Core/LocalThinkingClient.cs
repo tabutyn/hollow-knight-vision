@@ -1,3 +1,4 @@
+using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -32,6 +33,7 @@ public sealed class LocalThinkingClient
     public event Action<ThinkingRequestView, CancellationToken>? RequestPrepared;
     private readonly HttpClient http;
     private readonly Func<bool, string?>? serverLog;
+    private int imageCpuFallback;
     private sealed record Inventory(InventoryItem[]? Models);
     private sealed record InventoryItem(string? Name, [property: JsonPropertyName("context_length")] int? ContextLength);
     private sealed record Reply(LocalThinkingMessage? Message, string? Error);
@@ -98,9 +100,12 @@ public sealed class LocalThinkingClient
     }
 
     public async Task<string> ChatTextAsync(ResidentThinkingModel resident, IReadOnlyList<LocalThinkingMessage> messages,
-        object schema, int outputTokens, bool keepResident, CancellationToken cancellationToken, ThinkingRequestKind kind = ThinkingRequestKind.Policy)
+        object schema, int outputTokens, bool keepResident, CancellationToken cancellationToken,
+        ThinkingRequestKind kind = ThinkingRequestKind.Policy, bool retryImageOnCpu = false)
     {
         var options = new Dictionary<string, int> { ["temperature"] = 0, ["num_predict"] = outputTokens };
+        var imageRequest = retryImageOnCpu && messages.Any(message => message.Images is { Count: > 0 });
+        if (imageRequest && Volatile.Read(ref imageCpuFallback) != 0) options["num_gpu"] = 0;
         if (resident.ContextLength is > 0 and var context) options["num_ctx"] = context;
         else if (keepResident) options["num_ctx"] = 4096;
         var url = new Uri(resident.OnCompatibilityService ? Compatible : Primary, "chat");
@@ -117,7 +122,16 @@ public sealed class LocalThinkingClient
             ["options"] = options, ["messages"] = outbound
         };
         if (keepResident) request["keep_alive"] = "30m";
-        var data = await PostAsync(url, request, TimeSpan.FromMinutes(3), cancellationToken).ConfigureAwait(false);
+        byte[] data;
+        try { data = await PostAsync(url, request, TimeSpan.FromMinutes(3), cancellationToken).ConfigureAwait(false); }
+        catch (HttpRequestException error) when (imageRequest && !options.ContainsKey("num_gpu")
+            && error.StatusCode == HttpStatusCode.InternalServerError
+            && error.Message.Contains("failed to process mtmd chunk", StringComparison.OrdinalIgnoreCase))
+        {
+            options["num_gpu"] = 0;
+            data = await PostAsync(url, request, TimeSpan.FromMinutes(3), cancellationToken).ConfigureAwait(false);
+            Volatile.Write(ref imageCpuFallback, 1);
+        }
         var reply = JsonSerializer.Deserialize<Reply>(data, Json);
         if (reply?.Message?.Content is not { } text || string.IsNullOrWhiteSpace(text))
             throw new InvalidDataException("Local Ollama returned an empty reply.");

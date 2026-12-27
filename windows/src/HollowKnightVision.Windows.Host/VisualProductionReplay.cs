@@ -9,7 +9,7 @@ using HollowKnightVision.Windows.Core;
 
 namespace HollowKnightVision.Windows.Host;
 
-internal sealed record VisualProductionReplayOptions(
+public sealed record VisualProductionReplayOptions(
     string Path, string Output, int? FrameLimit, bool AllowIncomplete, bool ReplayAllFrames = false)
 {
     internal static VisualProductionReplayOptions Parse(string[] args)
@@ -55,16 +55,21 @@ internal sealed record VisualProductionReplayOptions(
     }
 }
 
-internal sealed record VisualProductionReplayReport(int SchemaVersion,
+public sealed record VisualProductionReplayReport(int SchemaVersion,
     [property: JsonPropertyName("sourcePathID")] Guid SourcePathId, int Frames, int ArchiveFrameCount,
     int SelectedFrameCount, int SkippedBeforeVision, IReadOnlyList<int> MissingFrameIndices, bool ArchiveComplete, string FrameSchedule,
     int MaskInputs, int CarriedMaskInputs, int GroundVerifiedFrames, int CommittedFrames, int WorldObservations, int AtlasTiles,
     double ElapsedSeconds, double FramesPerSecond, string VisualDigest, string CoarseVisualDigest, string WorldDigest,
     string AtlasDigest, string WorldDirectory, string OutputPath, string WorldSnapshotPath, string DiagnosticsPath,
-    string WorldSnapshotTimestampDomain, IReadOnlyList<string> Notes);
+    string WorldSnapshotTimestampDomain, IReadOnlyList<string> Notes)
+{
+    public string? SourceArchiveFingerprint { get; init; }
+}
+
+public sealed record VisualProductionReplayProgress(int CompletedFrames, int TotalFrames);
 
 /// <summary>Feeds recorded images and visual input into the capture worker's camera and durable atlas pipeline.</summary>
-internal static class VisualProductionReplay
+public static class VisualProductionReplay
 {
     private const double MaximumMaskAge = .1;
     private readonly record struct FrameKey(ulong Generation, long TimestampBits)
@@ -79,15 +84,18 @@ internal static class VisualProductionReplay
         NumberHandling = JsonNumberHandling.AllowNamedFloatingPointLiterals
     };
 
-    internal static VisualProductionReplayReport Run(VisualProductionReplayOptions options, CancellationToken cancellationToken = default)
+    public static VisualProductionReplayReport Run(VisualProductionReplayOptions options,
+        CancellationToken cancellationToken = default, IProgress<VisualProductionReplayProgress>? progress = null)
     {
         var path = Path.GetFullPath(options.Path);
+        cancellationToken.ThrowIfCancellationRequested();
         var source = new RecordedInputPathStore().Load(path);
         if (source.VisualFrameArchive is not { } archive)
             throw new InvalidDataException("The input path has no visual frame archive.");
         var reader = new VisualReplayArchiveReader(Path.GetDirectoryName(path)!, archive, source.Id,
             requireComplete: !options.AllowIncomplete);
         var manifest = reader.Manifest;
+        var sourceArchiveFingerprint = ArchiveFingerprint(reader);
         var selected = manifest.Frames.Take(options.FrameLimit ?? manifest.Frames.Count).ToArray();
         var missing = selected.Where(frame => frame.FileName is null).Select(frame => frame.Index).ToArray();
         var started = manifest.StageEvents.Where(stage => stage.Stage == "visionStarted")
@@ -137,6 +145,9 @@ internal static class VisualProductionReplay
         (VisualReplayGroundInput Input, int Width, int Height)? previousMask = null;
         (WindowsLiveWorldFrame Frame, WindowsLiveWorldPipelineResult Result)? publishedWorld = null;
         var began = Stopwatch.GetTimestamp();
+        var tick = began;
+        var completedFrames = 0;
+        progress?.Report(new(0, frames.Length));
         using var visualDigest = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         using var coarseDigest = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         try
@@ -210,24 +221,9 @@ internal static class VisualProductionReplay
                 {
                     if (lostTracking) world.NotifyTrackingLoss(evidence.CaptureGeneration);
                     lostTracking = false;
-                    var exclusions = LiveAtlasTransitionMaskPolicy.Merge(masks.AtlasExclusions,
-                        frame.Width, frame.Height, signal, tracked.MotionBridgeActive);
-                    var composition = exclusions.Select(rect => new StencilRect(rect.X, rect.Y, rect.Width, rect.Height)).ToArray();
-                    var alignment = GameplayTrackingPipeline.CreateGroundAlignmentExclusions(frame, localCamera,
-                        frame.Width, prepared.Terrain?.Floors ?? [], masks.GroundExclusions, signal,
-                        observation, tracked.MotionBridgeActive, tracked.Reference);
-                    var worldFrame = new WindowsLiveWorldFrame(frame, FrameRegionRenderer.MapFrame(frame, masks.AtlasRegions),
+                    var worldFrame = WindowsLiveWorldFrame.FromTracking(frame, masks, prepared, tracked, signal,
                         timeBase.WorldSeconds + evidence.CaptureTimestamp - timeBase.Start, evidence.CaptureTimestamp,
-                        localCamera, frame.Width, composition, alignment, evidence.CaptureGeneration, tracked.RoomId,
-                        atlas.PixelsPerWorldUnit, atlas.TileSize, observation.GroundVerified)
-                    {
-                        WalkedGround = tracked.WalkedGround,
-                        WalkedCoordinateEpoch = tracked.WalkedCoordinateEpoch,
-                        WalkedGroundLineage = tracked.WalkedGroundLineage,
-                        RoomIdentityIsVisual = true,
-                        DoorwayCut = tracked.RecentDoorwayCut,
-                        WorldEvidence = tracked.WorldEvidence
-                    };
+                        evidence.CaptureGeneration, atlas);
                     placement = world.Process(worldFrame, atlas);
                     if (placement.State == WindowsLiveWorldPipelineState.Failed)
                         throw new IOException(placement.Diagnostic);
@@ -310,6 +306,12 @@ internal static class VisualProductionReplay
                 diagnostics.WriteLine(System.Text.Encoding.UTF8.GetString(line));
                 visualDigest.AppendData(line);
                 coarseDigest.AppendData(JsonSerializer.SerializeToUtf8Bytes(new { evidence.Index, coarse }, Json));
+                completedFrames++;
+                if (progress is not null && (completedFrames == frames.Length || Stopwatch.GetElapsedTime(tick).TotalSeconds >= .2))
+                {
+                    tick = Stopwatch.GetTimestamp();
+                    progress.Report(new(completedFrames, frames.Length));
+                }
             }
         }
         finally
@@ -317,6 +319,7 @@ internal static class VisualProductionReplay
             tracking.Reset();
         }
 
+        cancellationToken.ThrowIfCancellationRequested();
         var elapsed = Stopwatch.GetElapsedTime(began).TotalSeconds;
         var snapshot = new LiveWorldSessionStore(worldDirectory).Load().Snapshot;
         var snapshotBytes = JsonSerializer.SerializeToUtf8Bytes(snapshot, Json);
@@ -338,9 +341,15 @@ internal static class VisualProductionReplay
                     ? "All selected readable captures are replayed. Missing images retain their original indices."
                     : "Archives with vision-stage events replay the frames delivered to that worker. Missing images retain their original indices.",
                 timeBase.Note
-            ]);
+            ]) { SourceArchiveFingerprint = sourceArchiveFingerprint };
         AtomicWrite(Path.Combine(output, "report.json"), JsonSerializer.SerializeToUtf8Bytes(report, Json));
         return report;
+    }
+
+    public static string ArchiveFingerprint(VisualReplayArchiveReader archive)
+    {
+        using var stream = File.OpenRead(Path.Combine(archive.DirectoryPath, "manifest.json"));
+        return Hex(SHA256.HashData(stream));
     }
 
     private static (double Start, double WorldSeconds, string Note) StartTimestamp(RecordedInputPath source, VisualReplayManifest manifest)

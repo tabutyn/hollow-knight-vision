@@ -227,13 +227,21 @@ internal static class MenuCalibrationTests
     {
         using var fixture = new Fixture(); var original = Empty(); original.Write(fixture.Output);
         var bytes = File.ReadAllBytes(fixture.Output); var tracker = fixture.Tracker();
-        using (var locked = new FileStream(fixture.Output, FileMode.Open, FileAccess.Read, FileShare.Read))
+        var savedPath = fixture.Output + ".backup";
+        File.Move(fixture.Output, savedPath);
+        Directory.CreateDirectory(fixture.Output);
+        try
         {
             Feed(tracker, Pair, 0); Equal("write-failed", tracker.Diagnostic);
             Equal(0, tracker.Calibration!.Scenes.Count);
-            Check(bytes.SequenceEqual(File.ReadAllBytes(fixture.Output)), "Failed atomic replacement damaged original JSON.");
             Check(!Directory.EnumerateFiles(fixture.Root, "*.tmp-*").Any(), "Failed write leaked a temporary file.");
         }
+        finally
+        {
+            Directory.Delete(fixture.Output);
+            File.Move(savedPath, fixture.Output);
+        }
+        Check(bytes.SequenceEqual(File.ReadAllBytes(fixture.Output)), "Failed atomic replacement damaged original JSON.");
         tracker.RecordMatch("main-title", "fixture-option", "en", Pair, Pair, 2.25, Now);
         Check(tracker.Diagnostic!.StartsWith("saved ") && MenuStencilCalibration.Load(fixture.Output)!.Scenes.Count == 1, "Write failure did not recover on next stable sample.");
     }

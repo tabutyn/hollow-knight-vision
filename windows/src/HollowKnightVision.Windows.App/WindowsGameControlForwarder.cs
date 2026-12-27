@@ -40,6 +40,11 @@ internal sealed partial class WindowsGameControlForwarder : IAsyncDisposable
 
     internal event Action<ReceiverGroundTruthSample, double>? GroundTruthReceived;
 
+    internal bool IsConnected
+    {
+        get { lock (stateLock) return receiver is not null && connectionFault is { Task.IsCompleted: false }; }
+    }
+
     internal InputButtons? CaptureMovement() => CaptureMovement(out _);
 
     internal InputButtons? CaptureMovement(out bool recentJump)
@@ -348,10 +353,14 @@ internal sealed partial class WindowsGameControlForwarder : IAsyncDisposable
         lock (stateLock)
         {
             DropBotControlLocked();
+            foreach (var button in Enum.GetValues<RecordedGameButton>())
+                if ((heldButtons & button.ToInputButton()) != 0)
+                    RecordTransition(button.ToInputButton(), RecordedInputTransition.Released);
             heldButtons = InputButtons.None;
             jumpContact.Reset();
             isEnabled = false;
             awaitingFreshPress = true;
+            inputEpoch++;
             if (receiver is { } active && connectionFault is { } fault)
                 QueueState(active, fault, false, InputButtons.None, inputEpoch);
         }

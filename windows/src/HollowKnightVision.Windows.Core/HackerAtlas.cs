@@ -784,7 +784,7 @@ public sealed class HackerAtlasPipeline
 
     private sealed class RoomState
     {
-        internal RoomState(Guid id, string sceneName, AtlasPoint position, AtlasPoint cameraAnchor, HackerTerrainProjection terrainProjection,
+        internal RoomState(Guid id, string sceneName, AtlasPoint position, AtlasPoint cameraAnchor, HackerTerrainProjection? terrainProjection,
             HudStencilTemplate? hudTemplate)
         {
             Id = id;
@@ -799,7 +799,7 @@ public sealed class HackerAtlasPipeline
         internal string SceneName { get; }
         internal AtlasPoint Position { get; }
         internal AtlasPoint CameraAnchor { get; }
-        internal HackerTerrainProjection TerrainProjection { get; }
+        internal HackerTerrainProjection? TerrainProjection { get; set; }
         internal LiveTiledAtlas Composer { get; } = new(
             anchorPosition: new AtlasPoint(0, 0),
             sourceCacheLimit: 48,
@@ -895,6 +895,23 @@ public sealed class HackerAtlasPipeline
         }
     }
 
+    public void EndCaptureSession()
+    {
+        lock (gate)
+        {
+            lastPlayableFrame = null;
+            pendingFloorAlignments.Clear();
+            foreach (var room in rooms.Values)
+            {
+                room.Composer.EndTemporalWindow();
+                room.BotCoverage.Interrupt();
+                room.LastIntegratedUnityFrame = null;
+                room.FadeReference = null;
+                room.GroundedReferences.Clear();
+            }
+        }
+    }
+
     public HackerAtlasOutput? Process(HackerPreparedFrame prepared)
     {
         ArgumentNullException.ThrowIfNull(prepared);
@@ -931,6 +948,11 @@ public sealed class HackerAtlasPipeline
                 return Integrate(reference.Prepared, state);
             }
 
+            if (state.TerrainProjection is null && prepared.RoomPlacementReady && prepared.Sample.HeroAvailable && profile.HasGameplaySignal)
+            {
+                state.TerrainProjection = HackerTerrainProjection.FromFrame(prepared, state.Position);
+                revision = unchecked(revision + 1);
+            }
             RecordGroundedReference(prepared, state);
             if (lastPlayableFrame is { } previous
                 && !string.Equals(

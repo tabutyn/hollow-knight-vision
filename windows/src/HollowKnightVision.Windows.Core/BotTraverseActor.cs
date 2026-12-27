@@ -8,7 +8,7 @@ public sealed class BotTraverseActor
 {
     internal static readonly int[] HeadSizes = [3, 3, 2, 2, 2, 2, 2, 2, 2];
     private sealed record Export(int SchemaVersion, int ObservationSchemaVersion, string[] FeatureNames,
-        int HistoryLength, int[] ActionSizes, BotNativePolicy.Layer[] Layers, string? TraverseInputFrame,
+        int HistoryLength, int[] ActionSizes, BotNativePolicy.Layer[] Layers, string? TraverseInputFrame, int[]? InputColumns,
         [property: JsonPropertyName("sourceCheckpointSHA256")] string SourceHash);
     private readonly Export model;
     private ulong randomState;
@@ -20,6 +20,7 @@ public sealed class BotTraverseActor
     public bool Sampling { get; private set; }
     public int Version => model.ObservationSchemaVersion;
     public string InputFrame => model.TraverseInputFrame ?? "routeRelative";
+    public string SourceCheckpointSha256 => model.SourceHash;
 
     private BotTraverseActor(Export model, ulong seed) { this.model = model; randomState = seed; }
 
@@ -35,7 +36,7 @@ public sealed class BotTraverseActor
             throw new InvalidDataException("Bundled Traverse batch 202 failed verification.");
         var export = BotNativePolicy.Decode<Export>(data);
         if (checkpointHash is not null && export.SourceHash != checkpointHash
-            || export.SchemaVersion != 1 || export.ObservationSchemaVersion is not (14 or 17)
+            || export.ObservationSchemaVersion is not (14 or 17)
             || BotPolicyContract.Names(export.ObservationSchemaVersion) is not { } names
             || export.FeatureNames is null || !export.FeatureNames.SequenceEqual(names)
             || export.HistoryLength != BotRecordingContract.HistoryLength || export.ActionSizes is null
@@ -43,7 +44,8 @@ public sealed class BotTraverseActor
             || !export.SourceHash.All(Uri.IsHexDigit)
             || export.TraverseInputFrame is not (null or "frontierRelative" or "routeRelative"))
             throw new InvalidDataException("Incompatible Traverse actor export.");
-        BotNativePolicy.ValidateLayers(export.Layers, names.Count * export.HistoryLength, HeadSizes.Sum(), 512);
+        var inputWidth = BotNativePolicy.InputWidth(export.SchemaVersion, export.InputColumns, names.Count * export.HistoryLength);
+        BotNativePolicy.ValidateLayers(export.Layers, inputWidth, HeadSizes.Sum(), 512);
         return new(export, seed);
     }
 
@@ -60,8 +62,7 @@ public sealed class BotTraverseActor
 
     public int[] Decide(float[] features, ThinkingRoute route, string chart, AtlasPathPoint feet, int radius, double now)
     {
-        if (features.Length != model.Layers[0].InputSize || features.Any(v => !float.IsFinite(v) || Math.Abs(v) > 4))
-            throw new InvalidDataException("Invalid Traverse observation history.");
+        RequireObservation(features);
         var hint = route.Road;
         var magnitude = Math.Sqrt(hint.Dx * hint.Dx + hint.Dy * hint.Dy);
         if (!(magnitude > 0 && double.IsFinite(magnitude))) throw new InvalidDataException("Missing waypoint direction.");
@@ -91,7 +92,8 @@ public sealed class BotTraverseActor
         }
         else lastRoute = null;
 
-        var scores = BotNativePolicy.Forward(reflect ? Reflect(features, Version) : features, model.Layers);
+        var oriented = reflect ? Reflect(features, Version) : features;
+        var scores = BotNativePolicy.Forward(Project(oriented), model.Layers);
         var heads = new int[HeadSizes.Length];
         var offset = 0;
         for (var i = 0; i < heads.Length; i++)
@@ -125,8 +127,9 @@ public sealed class BotTraverseActor
 
     public int[] Greedy(float[] features)
     {
+        RequireObservation(features);
         Reset();
-        var scores = BotNativePolicy.Forward(features, model.Layers);
+        var scores = BotNativePolicy.Forward(Project(features), model.Layers);
         var heads = new int[HeadSizes.Length];
         var offset = 0;
         for (var index = 0; index < heads.Length; index++)
@@ -136,6 +139,16 @@ public sealed class BotTraverseActor
         }
         return heads;
     }
+
+    private void RequireObservation(float[] features)
+    {
+        if (features.Length != model.FeatureNames.Length * model.HistoryLength
+            || features.Any(value => !float.IsFinite(value) || Math.Abs(value) > 4))
+            throw new InvalidDataException("Invalid Traverse observation history.");
+    }
+
+    private float[] Project(float[] features) =>
+        model.InputColumns is { } columns ? columns.Select(index => features[index]).ToArray() : features;
 
     public static bool ShouldReflect(BotRoadHint? hint, string inputFrame, bool continuous, bool mirrored) =>
         hint is not null && (hint.Dx != 0 || hint.Dy != 0) && (inputFrame == "routeRelative" || hint.Frontier)

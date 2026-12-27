@@ -23,6 +23,7 @@ public sealed class BotEvaluationRecorder
     private readonly object gate = new();
     private readonly string root, domain, modelName;
     private readonly string? modelSha256;
+    private readonly AtlasWaypoint? waypoint;
     private readonly Guid id = Guid.NewGuid();
     private readonly DateTimeOffset createdAt = DateTimeOffset.UtcNow;
     private readonly GroundTruthLineDocument reference;
@@ -34,6 +35,7 @@ public sealed class BotEvaluationRecorder
         SingleReader = true, FullMode = BoundedChannelFullMode.Wait
     });
     private readonly List<BotCaptureInput> controls = [];
+    private readonly List<BotRecordedDecision> decisions = [];
     private readonly Queue<Sample> unmatchedHackerFrames = new();
     private readonly SortedDictionary<double, (IReadOnlyList<BotFloor> Floors, VisualReplayGroundInput Input)> hackerVisual = new();
     private readonly List<SkillEvent> skillEvents = [];
@@ -44,18 +46,21 @@ public sealed class BotEvaluationRecorder
     private double lastCapture = double.NegativeInfinity;
     private double lastWrittenCapture = double.NegativeInfinity;
     private double lastControl = double.NegativeInfinity;
+    private double lastDecisionCapture = double.NegativeInfinity;
     private double lastSkillSample = double.NegativeInfinity;
     private double lastAvailable;
     private int droppedSamples;
 
     public BotEvaluationRecorder(string root, BotCaptureDomain domain, string modelName, string? modelSha256,
-        GroundTruthLineDocument reference, long generation, double startedAt, bool prepareImmediately = false)
+        GroundTruthLineDocument reference, long generation, double startedAt, bool prepareImmediately = false,
+        AtlasWaypoint? waypoint = null)
     {
         if (!double.IsFinite(startedAt) || startedAt < 0) throw new ArgumentOutOfRangeException(nameof(startedAt));
         this.root = Path.Combine(Path.GetFullPath(root), domain == BotCaptureDomain.Hacker ? "hacker" : "gameplay");
         this.domain = domain == BotCaptureDomain.Hacker ? "hacker" : "gameplay";
         this.modelName = modelName;
         this.modelSha256 = string.IsNullOrEmpty(modelSha256) ? null : modelSha256;
+        this.waypoint = waypoint;
         this.reference = reference.Clone();
         this.generation = generation;
         this.startedAt = lastAvailable = startedAt;
@@ -167,12 +172,21 @@ public sealed class BotEvaluationRecorder
         }
     }
 
-    public void RecordDecision(BotCaptureObservation row, InputButtons action, InputButtons previous, string? scene)
+    public void RecordDecision(BotCaptureObservation row, InputButtons action, InputButtons previous, string? scene,
+        bool queued = true)
     {
         lock (gate)
         {
-            if (stop is null && row.Generation == generation && row.CaptureTimestamp >= startedAt)
-                atlasRun.Observe(row, action, previous, scene);
+            if (stop is null && row.Generation == generation && double.IsFinite(row.CaptureTimestamp)
+                && row.CaptureTimestamp >= startedAt)
+            {
+                if (row.CaptureTimestamp > lastDecisionCapture)
+                {
+                    decisions.Add(new(row.Generation, row.CaptureTimestamp, action, previous, queued));
+                    lastDecisionCapture = row.CaptureTimestamp;
+                }
+                if (queued) atlasRun.Observe(row, action, previous, scene);
+            }
         }
     }
 
@@ -269,10 +283,13 @@ public sealed class BotEvaluationRecorder
             foreach (var input in controls) clip.Append(input);
             clip.Close();
             if (skillEvents.Count > 0) WriteSkillEvents(clip.Directory);
+            if (decisions.Count > 0)
+                File.WriteAllLines(Path.Combine(clip.Directory, BotEvaluationArchive.DecisionFile),
+                    decisions.Select(item => JsonSerializer.Serialize(item, BotCaptureSession.Json)), new UTF8Encoding(false));
             WriteJson(clip.Directory, "atlas-score.json", atlasRun.Score);
             WriteJson(clip.Directory, "manifest.json", new BotCaptureManifest(BotRecordingContract.SchemaVersion, id,
                 createdAt, startedAt, "modded", modelName, "receiver-sent",
-                reason is "user-stop" or "local-control" or "skill-finished" ? "completed" : "interrupted", stoppedAt - startedAt,
+                reason is "user-stop" or "local-control" or "skill-finished" or "waypoint-arrived" ? "completed" : "interrupted", stoppedAt - startedAt,
                 clip.Count, clip.UsableCount, controls.Count, clip.ImageCount, domain, null, null)
             {
                 StopReason = reason, ExpertDemonstration = false,
@@ -281,7 +298,10 @@ public sealed class BotEvaluationRecorder
             WriteJson(clip.Directory, "evaluation.json", new
             {
                 kind = Kind, domain, modelName, modelSHA256 = modelSha256,
-                actionSource = skillEvents.Count > 0 ? "skill-plan" : modelSha256 is null ? "starter-policy" : "general-policy",
+                actionSource = waypoint is not null ? "waypoint-traverse"
+                    : skillEvents.Count > 0 ? "skill-plan" : modelSha256 is null ? "starter-policy" : "general-policy",
+                waypoint = waypoint is null ? null : new { waypoint.Id, waypoint.Scene, waypoint.Number,
+                    world = new[] { waypoint.World.X, waypoint.World.Y } },
                 skillEvents = skillEvents.Count > 0 ? SkillEventFile : null,
                 expertDemonstration = false, droppedSamples, visualFrameArchive = source
             });

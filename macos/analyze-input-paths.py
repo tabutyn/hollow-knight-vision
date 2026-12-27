@@ -14,6 +14,15 @@ from pathlib import Path
 
 from camera_diagnostics import low_resolution_motion_demand, summarize_exact
 
+REPLAY_OUTCOME_FIELDS = frozenset({
+    "firstDivergence", "replayComparisonIssue", "replayCompleted",
+    "replayEvaluationReport", "replayEvaluationStatus",
+})
+
+
+def build_identified(metadata):
+    return bool(metadata.get("visionBuildSHA256") or metadata.get("gitRevision"))
+
 
 def percentile(values, percent):
     if not values:
@@ -507,6 +516,13 @@ def cross_run_summary(runs):
 
 def comparison_issues(source, run, summary, maximum_input_jitter_ms):
     issues = []
+    metadata = run.get("runtimeMetadata") or {}
+    if (metadata.get("replayCompleted") == "false"
+            or metadata.get("replayEvaluationStatus") == "incomplete"
+            or (metadata.get("replayEvaluationStatus") == "diverged" and metadata.get("evaluationMode") == "fail-fast")):
+        issues.append("Replay did not complete")
+    if metadata.get("replayComparisonIssue"):
+        issues.append(metadata["replayComparisonIssue"])
     if not source.get("id") or str(run.get("sourcePathID", "")).casefold() != str(source["id"]).casefold():
         issues.append("Replay sourcePathID does not match the source recording")
     if not summary["inputSequenceExact"]:
@@ -599,19 +615,20 @@ def build_report(source, runs, maximum_input_jitter_ms=50):
                         "evaluatedDuration": window["duration"],
                         "excludedSettlingSeconds": max(0, run["duration"] - source["duration"]),
                         "comparisonEligible": not issues, "comparisonIssues": issues,
-                        "buildIdentified": bool(metadata.get("gitRevision"))})
+                        "buildIdentified": build_identified(metadata)})
         summaries.append(summary)
-        key = json.dumps(metadata, sort_keys=True)
-        if not metadata.get("gitRevision"):
+        configuration = {name: value for name, value in metadata.items() if name not in REPLAY_OUTCOME_FIELDS}
+        key = json.dumps(configuration, sort_keys=True)
+        if not build_identified(configuration):
             key += f":unidentified-run-{run_index}"
-        group = groups.setdefault(key, {"runtimeMetadata": metadata, "runs": [], "summaries": []})
+        group = groups.setdefault(key, {"runtimeMetadata": configuration, "runs": [], "summaries": []})
         group["runs"].append(window)
         group["summaries"].append(summary)
     build_groups = []
     for group in groups.values():
         comparable = all(item["comparisonEligible"] for item in group["summaries"])
         build_groups.append({"runtimeMetadata": group["runtimeMetadata"],
-                             "buildIdentified": bool(group["runtimeMetadata"].get("gitRevision")),
+                             "buildIdentified": build_identified(group["runtimeMetadata"]),
                              "runIDs": [item["id"] for item in group["summaries"]],
                              "comparisonEligible": comparable,
                              "aggregate": aggregate(group["runs"], group["summaries"]) if comparable else None})

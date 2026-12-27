@@ -229,7 +229,11 @@ public sealed class LabelingExampleStore
         return new SavedLabelingExample(finalDirectory, manifest);
     }
 
-    public IReadOnlyList<SavedLabelingExample> Load()
+    public IReadOnlyList<SavedLabelingExample> Load() => Load(persistMigrations: true);
+
+    public IReadOnlyList<SavedLabelingExample> Inspect() => Load(persistMigrations: false);
+
+    private IReadOnlyList<SavedLabelingExample> Load(bool persistMigrations)
     {
         if (!Directory.Exists(RootDirectory)) return [];
         var examples = new List<SavedLabelingExample>();
@@ -238,7 +242,8 @@ public sealed class LabelingExampleStore
             if (Path.GetFileName(directory).StartsWith(".", StringComparison.Ordinal)) continue;
             try
             {
-                var manifest = LoadManifest(directory);
+                if (!persistMigrations && new DirectoryInfo(directory).LinkTarget is not null) continue;
+                var manifest = LoadManifest(directory, persistMigrations);
                 if (!manifest.Id.ToString("D").Equals(
                         Path.GetFileName(directory),
                         StringComparison.OrdinalIgnoreCase))
@@ -284,7 +289,9 @@ public sealed class LabelingExampleStore
     private static bool HasTrainingEvidence(SavedLabelingExample example) =>
         example.Manifest.Annotations.Count > 0 || example.Manifest.EffectiveKnownClassIdentifiers.Count > 0;
 
-    public LabelingExampleManifest LoadManifest(string directoryPath)
+    public LabelingExampleManifest LoadManifest(string directoryPath) => LoadManifest(directoryPath, persistMigrations: true);
+
+    private LabelingExampleManifest LoadManifest(string directoryPath, bool persistMigrations)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(directoryPath);
         var manifestPath = Path.Combine(Path.GetFullPath(directoryPath), ManifestFilename);
@@ -308,7 +315,7 @@ public sealed class LabelingExampleStore
             || !migrated.Annotations.SequenceEqual(manifest.Annotations)
             || (manifest.KnownClassIdentifiers is not null
                 && !migrated.KnownClassIdentifiers!.SequenceEqual(manifest.KnownClassIdentifiers, StringComparer.Ordinal));
-        if (needsMigration) WriteManifest(migrated, manifestPath);
+        if (persistMigrations && needsMigration) WriteManifest(migrated, manifestPath);
         return migrated;
     }
 

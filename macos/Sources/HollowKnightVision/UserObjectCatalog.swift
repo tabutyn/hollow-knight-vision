@@ -56,6 +56,12 @@ enum UserObjectCatalogStore {
         return loadUncached(from: url)
     }
 
+    static func invalidateCache() {
+        cacheLock.lock()
+        defer { cacheLock.unlock() }
+        cachedDefaultDocument = nil
+    }
+
     private static func loadUncached(from url: URL) -> UserObjectCatalogDocument {
         guard let data = try? Data(contentsOf: url),
               let document = try? JSONDecoder().decode(UserObjectCatalogDocument.self, from: data),

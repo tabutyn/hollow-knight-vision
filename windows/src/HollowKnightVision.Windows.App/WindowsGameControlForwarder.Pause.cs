@@ -12,10 +12,13 @@ internal sealed partial class WindowsGameControlForwarder
 
     private readonly ReceiverPauseController pause = new();
     private readonly Func<ReceiverClient> createReceiver;
-    internal WindowsGameControlForwarder(Func<ReceiverClient>? createReceiver = null, bool rawGroundAudit = false)
+    internal WindowsGameControlForwarder(Func<ReceiverClient>? createReceiver = null, bool rawGroundAudit = false,
+        string recordingPlatform = "windows", IReadOnlyDictionary<string, string>? recordingMetadata = null)
     {
         this.createReceiver = createReceiver ?? (() => new ReceiverClient());
-        inputPathRecorder = new(rawGroundAudit ? new Dictionary<string, string> { ["rawGroundAudit"] = "true" } : null);
+        var metadata = new Dictionary<string, string>(recordingMetadata ?? new Dictionary<string, string>());
+        if (rawGroundAudit) metadata["rawGroundAudit"] = "true";
+        inputPathRecorder = new(metadata, recordingPlatform);
     }
     internal GamePauseState PauseState { get { lock (stateLock) return pause.State; } }
 

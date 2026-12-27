@@ -7,15 +7,17 @@ public sealed class PlayerOpsPreferences(string root)
     private const string Filename = "player-ops-v1.json";
     private sealed record Settings(bool? RandomizeAfterLabel);
 
-    public bool LoadRandomizeAfterLabel()
+    public bool LoadRandomizeAfterLabel() => LoadRandomizeAfterLabel(defaultValue: true);
+
+    public bool LoadRandomizeAfterLabel(bool defaultValue)
     {
         try
         {
-            return ModelStoreJson.Read<Settings>(ModelStoreJson.Child(root, Filename)).RandomizeAfterLabel ?? true;
+            return ModelStoreJson.Read<Settings>(ModelStoreJson.Child(root, Filename)).RandomizeAfterLabel ?? defaultValue;
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or InvalidDataException)
         {
-            return true;
+            return defaultValue;
         }
     }
 

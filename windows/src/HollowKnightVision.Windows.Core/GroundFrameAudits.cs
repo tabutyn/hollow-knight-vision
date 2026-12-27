@@ -25,6 +25,7 @@ public sealed class GroundFrameAudits
     }
 
     public bool RecordsRawFrames => raw is not null;
+    public bool RecordsPngFrames => png is not null;
 
     public static GroundFrameAudits? Launch(IReadOnlyList<string> arguments) =>
         Launch(arguments, Environment.GetEnvironmentVariable("HKV_GROUND_AUDIT_DIRECTORY"));

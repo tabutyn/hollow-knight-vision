@@ -66,7 +66,10 @@ public partial class MainWindow
             if (importing && !isClosing)
             {
                 modelLifecycle.Refresh();
+                customObjectChoices.Clear();
+                customObjectChoices.AddRange(objectCatalog.Load().Select(item => new ClassChoice(item.Name, item.Identifier)));
                 RefreshExamples();
+                RefreshClassChoices();
                 menuStencilRecognizer.Refresh(initialization.LanguageIdentifier);
                 RefreshModelArtifacts();
                 RefreshInitializationStatus();

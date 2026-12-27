@@ -10,20 +10,25 @@ from datetime import datetime, timezone
 import gzip
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
+from pickle import UnpicklingError
 import signal
 import subprocess
+import sys
 import tempfile
 import time
 import uuid
+from zipfile import BadZipFile
 
 import numpy as np
 import torch
 from stable_baselines3 import PPO
 from bot_training_device import add_device_argument, training_device
 
-from export_bot_policy import export_policy, write_parity_fixture
+from evaluate_bot_checkpoints import load_checkpoint, read_expert_dataset, validate_expert_arrays
+from export_bot_policy import export_policy, load_policy_tensors, verify_actor_tensors, write_parity_fixture
 from gym_authored_route import AuthoredRoute, PitJumpPractice, RoutePractice
 from gym_blockade_response import (at_opening, confirmed_strikes, human_strike_edges, learn_blockade_response,
                                   learn_climb_response, measured_strikes, nearby_wall_strikes, opening_steps,
@@ -40,14 +45,24 @@ from bot_policy_continuation import gym_observations, playback_checkpoint, publi
 from gym_policy_search import SampledFrontier, learn_from_returns
 from gym_route_rehearsal import (playable_arrivals, reached_king_pass_destination, route_examples, route_files,
                                  route_library, store_route, store_route_starts)
-from hacker_gym import HackerGym, buttons, save_json
+from hacker_gym import (HackerGym, add_gameplay_arguments, buttons, gameplay_localizer_arguments, linux_gameplay_renderer,
+                        save_json, validate_standalone_game)
 from hkv_bot_dataset import ACTION_SIZES, SCHEMAS, demonstration_controls
 from train_bot_job import evaluate
+
+IS_LINUX = sys.platform.startswith("linux")
+USES_MANAGED_VISION_HOST = os.name == "nt" or IS_LINUX
 
 if os.name == "nt":
     local_app_data = Path(os.environ["LOCALAPPDATA"])
     SUPPORT = local_app_data / "HollowKnightVision"
     VISION = local_app_data / "Programs/Hollow Knight Vision/HollowKnightVision.Windows.Host.exe"
+elif IS_LINUX:
+    data_home = Path(os.environ.get("XDG_DATA_HOME", ""))
+    if not data_home.is_absolute():
+        data_home = Path.home() / ".local/share"
+    SUPPORT = data_home / "HollowKnightVision"
+    VISION = Path.home() / ".local/bin/hollow-knight-vision"
 else:
     SUPPORT = Path.home() / "Library/Application Support/HollowKnightVision"
     VISION = Path("/Applications/Hollow Knight Vision.app/Contents/MacOS/HollowKnightVision")
@@ -62,23 +77,25 @@ def read(path):
     return json.loads(path.read_bytes())
 
 
-def windows_gym_identity(args):
+def managed_gym_identity(args):
     command = [args.vision, "--gym-runtime-info", args.domain, args.game, args.support]
+    if args.domain == "gameplay":
+        command.extend(gameplay_localizer_arguments(knight=getattr(args, "knight_localizer", None)))
     result = subprocess.run(command, capture_output=True, text=True, timeout=30)
     if result.returncode:
-        raise ValueError(result.stderr.strip() or "Windows Vision could not validate the Gym runtime.")
+        raise ValueError(result.stderr.strip() or "Vision could not validate the Gym runtime.")
     info = json.loads(result.stdout)
     fields = ("visionSource", "receiver", "visualDetectorAndHUD") if args.domain == "gameplay" else ("visionSource", "receiver")
     identity = {key: info[key] for key in fields}
     if any(not isinstance(value, str) or len(value) != 64 or any(c not in "0123456789abcdef" for c in value.lower())
            for value in identity.values()):
-        raise ValueError("The installed Windows Vision returned invalid Gym runtime evidence.")
+        raise ValueError("The installed Vision host returned invalid Gym runtime evidence.")
     return identity
 
 
 def gym_identity_reader(args):
-    if os.name == "nt":
-        return lambda: windows_gym_identity(args)
+    if USES_MANAGED_VISION_HOST:
+        return lambda: managed_gym_identity(args)
     if f"--{args.domain}-gym-observations".encode() not in args.vision.read_bytes():
         raise ValueError("Install the current Vision release with macos/build-app.sh")
     build_info = args.vision.parents[1] / "Resources/runtime-build-info.json"
@@ -1392,7 +1409,7 @@ def publish(model, base, work, models, dataset, evidence, vision, *, parent):
         # The user can finish a different demonstration training during the night.
         # Retain its selection while this experimental branch remains resumable.
         with publication_lock(models):
-            active = playback_checkpoint(models, domain, native_verifier=vision if os.name == "nt" else None)
+            active = playback_checkpoint(models, domain, native_verifier=vision if USES_MANAGED_VISION_HOST else None)
             destination = models if active and active.resolve() == parent.resolve() else work / "winners"
             destination.mkdir(exist_ok=True)
             stage.rename(destination / name)
@@ -1416,17 +1433,24 @@ def run(args):
             train_with_worker(args, shared, limit)
 
 
-def checkpoint_path_inputs(run, objective):
-    """Use the exact authored inputs that produced matching replay evidence."""
-    if objective is None:
-        return None
+def verified_checkpoint_exit_path(run, dataset_sha256, *, objective=None):
+    """Resolve the verified authored inputs and compact receipt for a training run."""
     evidence_files = sorted((run / "exit-path-evidence").glob("*.json"))
     evidence = [read(path) for path in evidence_files]
-    expected = {"x": objective[0], "y": objective[1]}
+    if not evidence:
+        return None
+    expected = evidence[0].get("objective") if objective is None else {"x": objective[0], "y": objective[1]}
     if not any(item.get("objective") == expected for item in evidence):
         return None
+    if (not isinstance(expected, dict) or set(expected) != {"x", "y"}
+            or any(type(value) not in (int, float) or not -sys.float_info.max <= value <= sys.float_info.max
+                   for value in expected.values())):
+        raise ValueError("The checkpoint has an invalid frozen exit path objective")
     if any(item.get("objective") != expected for item in evidence):
         raise ValueError("The checkpoint combines different exit path objectives")
+    if any(item.get("schemaVersion") != 1 or not dataset_sha256 or item.get("datasetSHA256") != dataset_sha256
+           for path, item in zip(evidence_files, evidence) if path.name == "portable.json"):
+        raise ValueError("The frozen exit path receipt belongs to a different expert dataset")
     labels = run / "exit-path-inputs" / "labels.json"
     connections = run / "exit-path-inputs" / "connections.json"
     if not labels.is_file() or not connections.is_file():
@@ -1435,13 +1459,31 @@ def checkpoint_path_inputs(run, objective):
     if any(item.get("labelsSHA256") != label_hash or item.get("connectionsSHA256") != connection_hash
            for item in evidence):
         raise ValueError("The checkpoint's frozen exit path inputs do not match its demonstrations")
-    return labels, connections
+    receipt = dict(schemaVersion=1, objective=expected, datasetSHA256=dataset_sha256,
+                   labelsSHA256=label_hash, connectionsSHA256=connection_hash)
+    return labels, connections, receipt
 
 
-def train_with_worker(args, shared, limit):
+def checkpoint_path_inputs(run, objective, dataset_sha256=None):
+    """Use the exact authored inputs that produced matching replay evidence."""
+    frozen = verified_checkpoint_exit_path(run, dataset_sha256, objective=objective) if objective is not None else None
+    return frozen[:2] if frozen is not None else None
+
+
+@dataclass(frozen=True)
+class GymTrainingInputs:
+    selected: Path
+    base: Path
+    manifest: dict
+    labels: Path
+    connections: Path
+    dataset: Path
+
+
+def resolve_training_inputs(args, *, read_only=False):
     models = args.support / "bot-v1/models" / args.domain
-    selected = args.base or playback_checkpoint(models, args.domain,
-                                                native_verifier=args.vision if os.name == "nt" else None)
+    selected = args.base or playback_checkpoint(
+        models, args.domain, native_verifier=args.vision if USES_MANAGED_VISION_HOST else None, read_only=read_only)
     if selected is None:
         raise ValueError(f"Train or select a verified {args.domain} checkpoint before launching Gym.")
     manifest = read(selected / "manifest.json")
@@ -1451,26 +1493,171 @@ def train_with_worker(args, shared, limit):
     manifest = read(base / "manifest.json")
     version = manifest["schemaVersion"]
     training_run = args.support / "bot-v1/training-runs" / base.name.removeprefix("bot-")
-    frozen_inputs = checkpoint_path_inputs(training_run, args.exit_path_objective)
+    frozen_inputs = checkpoint_path_inputs(training_run, args.exit_path_objective, manifest.get("datasetSHA256"))
     labels, connections = frozen_inputs or (args.support / "world-ground-lines-v2.json",
                                             args.support / "atlas-path-connections-v1.json")
-    empty_connections = b'{"rooms":{},"scenes":{}}'
-    connection_data = connections.read_bytes() if connections.is_file() else empty_connections
     if manifest.get("botDomain") != args.domain or manifest["featureNames"] != SCHEMAS.get(version):
         raise ValueError(f"Select a compatible {args.domain} policy")
-    if sha(base / "model.zip") != manifest["modelSHA256"] or not labels.is_file():
-        raise ValueError("The base checkpoint or authored ground is missing or inconsistent")
+    model = base / "model.zip"
+    if not model.is_file() or sha(model) != manifest["modelSHA256"]:
+        raise ValueError(f"The base checkpoint is missing or has the wrong digest at {model}")
+    if not labels.is_file():
+        raise ValueError(f"Authored Atlas ground is missing at {labels}")
     dataset = training_run / "dataset.npz"
-    if not args.baseline_only and (not dataset.is_file() or sha(dataset) != manifest["datasetSHA256"]):
-        raise ValueError("The verified expert dataset for the selected Hacker checkpoint is required")
+    if not args.baseline_only:
+        if not dataset.is_file():
+            raise ValueError(f"The expert dataset for the selected {args.domain} checkpoint is missing at {dataset}. "
+                             "Import the matching training library.")
+        if sha(dataset) != manifest["datasetSHA256"]:
+            raise ValueError(f"The expert dataset at {dataset} does not match the selected {args.domain} checkpoint.")
+    return GymTrainingInputs(selected, base, manifest, labels, connections, dataset)
+
+
+def gym_environment(args, labels, connections, version, checkpoint, deadline, *, max_steps=None):
+    return HackerGym(game=args.game, vision=args.vision, labels=labels, version=version, domain=args.domain,
+                     supports_masked=read(checkpoint / "runtime-policy.json").get("supportsMaskedKnight", False),
+                     max_steps=args.max_steps if max_steps is None else max_steps, stall_steps=args.stall_steps,
+                     deadline=deadline, training_render_hz=args.training_render_hz,
+                     path_connections=connections, exit_path_objective=args.exit_path_objective,
+                     visual_support_root=args.support if USES_MANAGED_VISION_HOST else None,
+                     standalone=getattr(args, "standalone", False), knight_confirmation=getattr(args, "knight_localizer", None),
+                     mesa_software=getattr(args, "mesa_software", False))
+
+
+def exercise_worker(args, inputs):
+    shared = args.support / "bot-v1/gym"
+    shared.mkdir(parents=True, exist_ok=True)
+    limit = time.monotonic() + 90
+    env = None
+    try:
+        with exclusive_file_lock(shared / "worker.lock", wait=False), tempfile.TemporaryDirectory(prefix="hkv-worker-check-") as temporary:
+            folder = Path(temporary)
+            labels = folder / "authored-ground.json"
+            connections = folder / "path-connections.json"
+            labels.write_bytes(inputs.labels.read_bytes())
+            connections.write_bytes(inputs.connections.read_bytes() if inputs.connections.is_file() else b'{"rooms":{},"scenes":{}}')
+            env = gym_environment(args, labels, connections, inputs.manifest["schemaVersion"], inputs.selected, limit, max_steps=12)
+            try:
+                env.reset(seed=61001, options={"render_hz": 60})
+                for _ in range(6):
+                    if env.usable:
+                        break
+                    env.step(np.zeros(4, dtype=int))
+                if not env.usable:
+                    raise RuntimeError(f"The opening {args.domain} observation is unusable: {', '.join(env.issues)}")
+                start_x = env.last_frame["heroX"]
+                scene = env.last_frame["sceneName"]
+                ticks = []
+                for controls in ([2, 0, 0, 0], [2, 0, 0, 0], [0, 0, 0, 0]):
+                    _, _, terminated, truncated, info = env.step(np.asarray(controls))
+                    if terminated or truncated or not env.usable or info["applied"] != controls:
+                        raise RuntimeError(f"The {args.domain} worker lost usable observations or controls: {', '.join(env.issues)}")
+                    ticks.append(env.last_frame["ticks"])
+                movement = env.last_frame["heroX"] - start_x
+                if env.last_frame["sceneName"] != scene or not math.isfinite(movement) or movement <= .02:
+                    raise RuntimeError("The receiver did not measure rightward movement in the opening room.")
+                return dict(ok=True, gameLaunched=True, scene=scene, noSave=True, decisions=len(ticks),
+                            ticks=ticks, rightwardDistance=movement)
+            finally:
+                env.close()
+    except BlockingIOError:
+        return dict(ok=False, gameLaunched=bool(env and env.game_launched), error="A Gym worker is already running for this library.")
+    except (ValueError, OSError, RuntimeError, subprocess.TimeoutExpired) as error:
+        return dict(ok=False, gameLaunched=bool(env and env.game_launched), error=str(error))
+
+
+def report_readiness(args, *, live=False):
+    inputs = resolve_training_inputs(args, read_only=True)
+    identity = gym_identity_reader(args)()
+    report = dict(
+        domain=args.domain, game=str(args.game), launchMode="standalone" if args.standalone else "steam",
+        checkpoint=str(inputs.selected), baseCheckpoint=str(inputs.base), authoredGround=str(inputs.labels),
+        pathConnections=str(inputs.connections) if inputs.connections.is_file() else None,
+        expertDataset=None if args.baseline_only else str(inputs.dataset), runtime=identity,
+    )
+    if live:
+        report["worker"] = exercise_worker(args, inputs)
+    print(json.dumps(report, indent=2))
+    return 0 if not live or report["worker"]["ok"] else 1
+
+
+def report_library_readiness(args):
+    """Validate portable Gym inputs without probing a game installation."""
+    inputs = resolve_training_inputs(args, read_only=True)
+    version = inputs.manifest["schemaVersion"]
+    fingerprints = {}
+    for directory in dict.fromkeys((inputs.selected, inputs.base)):
+        manifest, actor, _, policy_hash = load_checkpoint(directory)
+        if (manifest["botDomain"], manifest["schemaVersion"], manifest.get("datasetSHA256")) != (
+                args.domain, version, inputs.manifest.get("datasetSHA256")):
+            raise ValueError("The selected and base policies must use the same Gym observation and expert dataset contract")
+        digest = manifest["modelSHA256"]
+        verify_actor_tensors(actor, load_policy_tensors(directory / "model.zip", digest))
+        fingerprints[str(directory)] = dict(modelSHA256=digest, nativePolicySHA256=policy_hash)
+
+    ground_hash = sha(inputs.labels)
+    connection_hash = sha(inputs.connections) if inputs.connections.is_file() else None
+    if USES_MANAGED_VISION_HOST:
+        command = [args.vision, "--gym-authored-inputs", inputs.labels, inputs.connections]
+        environment = None
+    else:
+        command = [args.vision, "--hacker-gym-observations", str(version), inputs.labels]
+        environment = {name: value for name, value in os.environ.items()
+                       if not name.startswith("HKV_GYM_") and name != "HKV_ATLAS_PATH_CONNECTIONS"}
+        if connection_hash is not None:
+            environment["HKV_ATLAS_PATH_CONNECTIONS"] = str(inputs.connections)
+    geometry = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                              env=environment, timeout=45)
+    if geometry.returncode != 0:
+        raise ValueError(geometry.stderr.strip() or "The native host could not validate these Gym Atlas inputs")
+    if (sha(inputs.labels) != ground_hash
+            or (sha(inputs.connections) if inputs.connections.is_file() else None) != connection_hash):
+        raise ValueError("The authored Gym inputs changed during validation")
+    report = dict(domain=args.domain, observationSchema=version, gameLaunched=False, checkpoint=str(inputs.selected),
+                  baseCheckpoint=str(inputs.base), checkpoints=fingerprints, authoredGround=str(inputs.labels),
+                  pathConnections=str(inputs.connections) if connection_hash is not None else None,
+                  authoredGroundSHA256=ground_hash, pathConnectionsSHA256=connection_hash,
+                  exitPathObjective=args.exit_path_objective)
+    if USES_MANAGED_VISION_HOST:
+        report["authoredLines"] = json.loads(geometry.stdout)["authoredLines"]
+    if not args.baseline_only:
+        digest = inputs.manifest["datasetSHA256"]
+        observations, actions, sessions, segments = read_expert_dataset([inputs.dataset], digest, exact_path=True)
+        validate_expert_arrays(observations, actions, sessions, segments, version)
+        training, held = (inputs.manifest[field] for field in ("trainingSessions", "validationSessions"))
+        if (not training or not set(training).issubset(set(sessions))
+                or not held or not set(held).issubset(set(sessions)) or not set(training).isdisjoint(held)):
+            raise ValueError("The expert dataset is missing its separate training and validation sessions")
+        if not np.isfinite(observations).all() or np.abs(observations).max() > 4:
+            raise ValueError("The expert dataset contains invalid Gym observations")
+        report.update(expertDataset=str(inputs.dataset), expertDatasetSHA256=digest,
+                      trainingRows=int(np.isin(sessions, training).sum()), validationRows=int(np.isin(sessions, held).sum()))
+    print(json.dumps(report, indent=2))
+    return 0
+
+
+def train_with_worker(args, shared, limit):
+    inputs = resolve_training_inputs(args)
+    selected, base, manifest = inputs.selected, inputs.base, inputs.manifest
+    labels, connections, dataset = inputs.labels, inputs.connections, inputs.dataset
+    models = args.support / "bot-v1/models" / args.domain
+    version = manifest["schemaVersion"]
+    empty_connections = b'{"rooms":{},"scenes":{}}'
+    connection_data = connections.read_bytes() if connections.is_file() else empty_connections
     runtime_identity = gym_identity_reader(args)
     runtime = runtime_identity()
+    standalone = getattr(args, "standalone", False)
     identity = dict(domain=args.domain, base=base.name, checkpoint=manifest["modelSHA256"],
                     max_steps=args.max_steps, stall_steps=args.stall_steps, **runtime,
                     scoring=9, objective=dict(scene="Tutorial_01", world=args.exit_path_objective) if args.exit_path_objective else None)
     general = args.method == "ppo"
     if general:
         identity.update(method="ppo", trainingSteps=args.training_steps, curriculum=2, startingPolicy=read(selected / "manifest.json").get("gymEvidence", {}).get("ppoOrigin", selected.name))
+    if standalone:
+        identity["gameLaunchMode"] = "standalone"
+    renderer = linux_gameplay_renderer(args.domain, getattr(args, "mesa_software", False))
+    if renderer is not None:
+        identity["linuxGameplayRenderer"] = renderer
     if args.training_render_hz != 60:
         identity["trainingRenderHz"] = args.training_render_hz
     identity["labels"] = sha(labels)
@@ -1523,16 +1710,13 @@ def train_with_worker(args, shared, limit):
             expert_inputs = expert_anchors(archive, manifest["trainingSessions"])
             if not general and args.domain == "gameplay" and "blockade_direction" in SCHEMAS[version]:
                 human_edges = human_strike_edges(archive, manifest["trainingSessions"], SCHEMAS[version])
-    env = HackerGym(game=args.game, vision=args.vision, labels=snapshot, version=version, domain=args.domain,
-                    supports_masked=read(checkpoint / "runtime-policy.json").get("supportsMaskedKnight", False),
-                    max_steps=args.max_steps, stall_steps=args.stall_steps, deadline=limit,
-                    training_render_hz=args.training_render_hz,
-                    path_connections=connection_snapshot, exit_path_objective=args.exit_path_objective,
-                    visual_support_root=args.support if os.name == "nt" else None)
+    env = gym_environment(args, snapshot, connection_snapshot, version, checkpoint, limit)
 
     def verify_environment():
         if runtime_identity() != runtime:
             raise RuntimeError("Vision, receiver, or visual inputs changed during the comparison. Relaunch to evaluate the new inputs.")
+        if linux_gameplay_renderer(args.domain, getattr(args, "mesa_software", False)) != renderer:
+            raise RuntimeError("The Linux Gameplay renderer changed during the comparison.")
         if sha(snapshot) != identity["labels"] or sha(connection_snapshot) != identity["pathConnections"]:
             raise RuntimeError("The path connection snapshot changed during the comparison.")
 
@@ -2148,7 +2332,9 @@ def main():
     parser.add_argument("--king-pass-benchmark", action="store_true",
                         help="Compare policies by verified arrival in playable Dirtmouth without altering Gym rewards.")
     parser.add_argument("--domain", choices=("hacker", "gameplay"), default="hacker")
-    parser.add_argument("--game", type=Path, required=True, help="Installed Hollow Knight executable")
+    parser.add_argument("--game", type=Path, help="Installed Hollow Knight executable")
+    parser.add_argument("--standalone", action="store_true", help="Launch a standalone game installation without Steam launch variables")
+    add_gameplay_arguments(parser)
     parser.add_argument("--vision", type=Path, default=VISION)
     parser.add_argument("--support", type=Path, default=SUPPORT)
     parser.add_argument("--base", type=Path)
@@ -2169,11 +2355,22 @@ def main():
     parser.add_argument("--training-render-hz", type=int, choices=(60, 120), default=120,
                         help="Wall-clock frame rate for assisted training runs. Autonomous comparisons run at 60 Hz.")
     parser.add_argument("--baseline-only", action="store_true")
+    check = parser.add_mutually_exclusive_group()
+    check.add_argument("--check-library", action="store_true",
+                       help="Validate the portable checkpoints, expert dataset, and authored route without a game installation.")
+    check.add_argument("--check-ready", action="store_true",
+                       help="Validate the checkpoint, training inputs, and runtime without launching the game.")
+    check.add_argument("--check-worker", action="store_true",
+                       help="Validate training inputs, then exercise a private no-save game worker without training.")
     parser.add_argument("--wait-for-worker", action="store_true",
                         help="Queue this comparison behind the current Gym worker within the training time budget.")
     add_device_argument(parser)
     args = parser.parse_args()
-    args.game, args.vision, args.support = (path.resolve() for path in (args.game, args.vision, args.support))
+    if not args.check_library and args.game is None:
+        parser.error("--game is required for training and game readiness checks")
+    args.vision, args.support = (path.resolve() for path in (args.vision, args.support))
+    if args.game is not None:
+        args.game = args.game.resolve()
     if not 0 < args.hours <= 168 or min(args.max_steps, args.stall_steps, 1 if args.rounds is None else args.rounds) < 1:
         parser.error("Use positive durations and limits")
     if args.training_steps < 128 or args.training_steps > 16384 or args.training_steps % 128:
@@ -2186,12 +2383,31 @@ def main():
         parser.error("Use --candidate with --method guided and --rounds 1")
     signal.signal(signal.SIGTERM, lambda *_: (_ for _ in ()).throw(KeyboardInterrupt()))
     try:
+        if args.check_library:
+            try:
+                return report_library_readiness(args)
+            except (OSError, KeyError, TypeError, ValueError, RuntimeError, BadZipFile, UnpicklingError,
+                    subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
+                parser.exit(1, f"{error}\n")
+        if args.standalone:
+            validate_standalone_game(args.game)
+        if args.check_ready or args.check_worker:
+            return report_readiness(args, live=args.check_worker)
         run(args)
     except KeyboardInterrupt:
+        if args.check_worker:
+            parser.exit(130, "Stopped the worker check.\n")
         print("Stopped. Completed comparisons and verified checkpoints are saved.", flush=True)
     except BlockingIOError:
         parser.exit(1, "A Hacker Gym worker is already running.\n")
+    except (ValueError, OSError, subprocess.TimeoutExpired) as error:
+        if args.check_worker:
+            print(json.dumps(dict(domain=args.domain, worker=dict(ok=False, gameLaunched=False, error=str(error))), indent=2))
+            return 1
+        if not args.check_ready:
+            raise
+        parser.exit(1, f"{error}\n")
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

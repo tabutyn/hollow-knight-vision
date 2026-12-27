@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using Microsoft.Win32;
 
@@ -59,7 +60,8 @@ public static partial class HollowKnightGameLauncher
     public static string? FindCompatibleExecutable(
         bool requireModded,
         string? explicitPath = null,
-        IEnumerable<string>? additionalCandidates = null)
+        IEnumerable<string>? additionalCandidates = null,
+        bool standalone = false)
     {
         IEnumerable<string> candidates;
         if (!string.IsNullOrWhiteSpace(explicitPath))
@@ -75,6 +77,8 @@ public static partial class HollowKnightGameLauncher
             .Where(File.Exists)
             .Select(Path.GetFullPath)
             .Where(candidate => !IsDisabledBackup(candidate))
+            .Where(candidate => !standalone || !OperatingSystem.IsLinux()
+                || !(UsesLinuxSteam(candidate) || IsLinuxSteamCopy(candidate)))
             .Distinct(StringComparer.OrdinalIgnoreCase))
         {
             try
@@ -99,11 +103,12 @@ public static partial class HollowKnightGameLauncher
                 ".hkv-disabled",
                 StringComparison.OrdinalIgnoreCase));
 
-    public static Process Start(string? explicitPath = null)
+    public static Process Start(string? explicitPath = null, bool standalone = false)
     {
         var executable = ResolveExecutable(explicitPath);
+        if (OperatingSystem.IsLinux()) return StartLinux(executable, standalone);
         var steam = ResolveSteamExecutable();
-        if (steam is not null && IsSteamInstallation(executable))
+        if (!standalone && steam is not null && IsSteamInstallation(executable))
         {
             return Process.Start(new ProcessStartInfo(steam)
             {
@@ -117,6 +122,106 @@ public static partial class HollowKnightGameLauncher
             WorkingDirectory = Path.GetDirectoryName(executable)!,
             UseShellExecute = true
         }) ?? throw new InvalidOperationException("Windows did not start Hollow Knight.");
+    }
+
+    [System.Runtime.Versioning.SupportedOSPlatform("linux")]
+    private static Process StartLinux(string executable, bool standalone)
+    {
+        if ((File.GetUnixFileMode(executable) & (UnixFileMode.UserExecute | UnixFileMode.GroupExecute
+                | UnixFileMode.OtherExecute)) == 0)
+            throw new InvalidOperationException("The native Hollow Knight executable is not executable.");
+        var steam = UsesLinuxSteam(executable);
+        if (standalone && (steam || IsLinuxSteamCopy(executable)))
+            throw new InvalidOperationException("This Hollow Knight installation came from Steam. Choose a licensed standalone copy.");
+        var launch = new ProcessStartInfo(steam ? "steam" : executable)
+        {
+            WorkingDirectory = Path.GetDirectoryName(executable)!,
+            UseShellExecute = false
+        };
+        if (standalone)
+        {
+            foreach (var variable in new[] { "SteamAppId", "SteamGameId", "SteamOverlayGameId", "STEAM_COMPAT_APP_ID",
+                "STEAM_COMPAT_DATA_PATH", "STEAM_COMPAT_CLIENT_INSTALL_PATH" })
+                launch.Environment.Remove(variable);
+        }
+        else if (steam)
+        {
+            launch.ArgumentList.Add("-applaunch");
+            launch.ArgumentList.Add(SteamAppId);
+        }
+        else if (File.Exists(Path.Combine(launch.WorkingDirectory, "hollow_knight_Data", "Plugins",
+            "libsteam_api.so")) || File.Exists(Path.Combine(launch.WorkingDirectory, "steam_appid.txt")))
+        {
+            launch.Environment["SteamAppId"] = SteamAppId;
+            launch.Environment["SteamGameId"] = SteamAppId;
+        }
+        return Process.Start(launch) ?? throw new InvalidOperationException("Linux did not start Hollow Knight.");
+    }
+
+    public static bool UsesLinuxSteam(string executable) =>
+        LinuxSteamLibraries().Any(library =>
+            File.Exists(Path.Combine(library, "steamapps", $"appmanifest_{SteamAppId}.acf"))
+            && string.Equals(CanonicalLinuxPath(executable), CanonicalLinuxPath(LinuxSteamGame(library)), StringComparison.Ordinal));
+
+    private static bool IsLinuxSteamCopy(string executable)
+    {
+        var folder = Path.GetDirectoryName(CanonicalLinuxPath(executable))!;
+        var receipt = new FileInfo(Path.Combine(folder, "hkv-game-install.json"));
+        try
+        {
+            if (!receipt.Exists || receipt.Length > 64 * 1024) return false;
+            using var stream = receipt.OpenRead();
+            using var document = JsonDocument.Parse(stream);
+            var root = document.RootElement;
+            return root.ValueKind == JsonValueKind.Object
+                && root.TryGetProperty("installed", out var installed) && installed.ValueKind == JsonValueKind.True
+                && root.TryGetProperty("steamLibrarySource", out var steam) && steam.ValueKind == JsonValueKind.True;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException)
+        {
+            return false;
+        }
+    }
+
+    public static string CanonicalLinuxPath(string path)
+    {
+        path = Path.GetFullPath(path);
+        var root = Path.GetPathRoot(path)!;
+        var result = root;
+        var entries = path[root.Length..].Split(Path.DirectorySeparatorChar, StringSplitOptions.RemoveEmptyEntries);
+        for (var index = 0; index < entries.Length; index++)
+        {
+            var next = Path.Combine(result, entries[index]);
+            FileSystemInfo item = index == entries.Length - 1 ? new FileInfo(next) : new DirectoryInfo(next);
+            result = item.LinkTarget is null ? next : item.ResolveLinkTarget(returnFinalTarget: true)?.FullName ?? next;
+        }
+        return result;
+    }
+
+    private static string LinuxSteamGame(string library) => Path.Combine(
+        library, "steamapps", "common", "Hollow Knight", "hollow_knight.x86_64");
+
+    private static IEnumerable<string> LinuxSteamLibraries()
+    {
+        var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        var dataHome = Environment.GetEnvironmentVariable("XDG_DATA_HOME");
+        var roots = new[]
+        {
+            Path.Combine(Path.IsPathFullyQualified(dataHome ?? "") ? dataHome! : Path.Combine(home, ".local", "share"), "Steam"),
+            Path.Combine(home, ".steam", "steam"),
+            Path.Combine(home, ".var", "app", "com.valvesoftware.Steam", ".local", "share", "Steam")
+        };
+        foreach (var root in roots)
+        {
+            yield return root;
+            var librariesPath = Path.Combine(root, "steamapps", "libraryfolders.vdf");
+            if (!File.Exists(librariesPath)) continue;
+            foreach (Match match in LibraryPathRegex().Matches(File.ReadAllText(librariesPath)))
+            {
+                var library = match.Groups[1].Value;
+                if (Path.IsPathFullyQualified(library)) yield return library;
+            }
+        }
     }
 
     private static bool IsSteamInstallation(string executable) => executable.Contains(
@@ -157,6 +262,16 @@ public static partial class HollowKnightGameLauncher
 
     private static IEnumerable<string> CandidateExecutables()
     {
+        if (OperatingSystem.IsLinux())
+        {
+            foreach (var library in LinuxSteamLibraries().Distinct(StringComparer.Ordinal))
+                yield return LinuxSteamGame(library);
+            var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            yield return Path.Combine(home, "Games", "Hollow Knight", "hollow_knight.x86_64");
+            yield return Path.Combine(home, "Games", "Hollow Knight Modded", "hollow_knight.x86_64");
+            yield break;
+        }
+
         yield return @"D:\Games\Hollow Knight\hollow_knight.exe";
         yield return @"D:\Modded\Hollow Knight\hollow_knight.exe";
         yield return @"D:\SteamLibrary\steamapps\common\Hollow Knight\hollow_knight.exe";

@@ -353,16 +353,19 @@ public sealed class InputPathRecorder
     private readonly IReadOnlyDictionary<string, string> runtimeMetadata;
     private Session? session;
 
-    public InputPathRecorder(IReadOnlyDictionary<string, string>? runtimeMetadata = null)
+    public InputPathRecorder(IReadOnlyDictionary<string, string>? runtimeMetadata = null, string platform = "windows")
     {
         var metadata = runtimeMetadata?.ToDictionary(item => item.Key, item => item.Value)
             ?? new Dictionary<string, string>();
-        metadata["platform"] = "windows";
+        metadata["platform"] = platform;
         metadata["recorder"] = "HollowKnightVision";
-        metadata["groundRelocalization"] = "floorless-background-search-continuity-v1";
-        metadata["lowResolutionMotionBridge"] = "tentative-transition-handoff-v14";
-        metadata["fallPrior"] = "separate-oct30-player-calibration-visible-knight-80ms-v1";
-        metadata["lowResolutionFrameTrace"] = "64x36-20hz-measured-ground-reliability-v3";
+        if (platform == "windows")
+        {
+            metadata["groundRelocalization"] = "floorless-background-search-continuity-v1";
+            metadata["lowResolutionMotionBridge"] = "tentative-transition-handoff-v14";
+            metadata["fallPrior"] = "separate-oct30-player-calibration-visible-knight-80ms-v1";
+            metadata["lowResolutionFrameTrace"] = "64x36-20hz-measured-ground-reliability-v3";
+        }
         metadata["pathPlaybackPreparation"] = "none";
         metadata.TryAdd("captureWidth", FrameGeometry.ReferenceWidth.ToString(CultureInfo.InvariantCulture));
         this.runtimeMetadata = metadata;

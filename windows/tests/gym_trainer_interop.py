@@ -14,6 +14,7 @@ from stable_baselines3 import PPO
 import torch
 
 install = Path(sys.argv[1]).resolve()
+DOTNET = os.environ.get("DOTNET", "dotnet")
 sys.path.insert(0, str(install / "training/BotPython"))
 from bot_policy_continuation import playback_checkpoint
 from bot_projected_ppo import warm_start
@@ -22,7 +23,7 @@ from gym_general_training import train_batch
 from hacker_gym import EpisodeScore, save_json
 from hkv_bot_dataset import ACTION_SIZES, HELD_ATTACK_COST, HISTORY_LENGTH, LANDING_GEOMETRY_POLICY_VERSION, SCHEMAS
 from train_atlas_policy import AtlasCorridor, export_atlas
-from train_hacker_gym import publish, sha, windows_gym_identity
+from train_hacker_gym import USES_MANAGED_VISION_HOST, managed_gym_identity, publish, sha
 from train_skill_controls import fit as fit_ability
 
 
@@ -67,17 +68,17 @@ def verify_installed_runtime(root, vision, detector_source):
     shutil.copytree(detector_source, detector)
     os.environ["HKV_GYM_VISUAL_MODEL_DIR"] = str(detector)
     runtime = Namespace(game=game, vision=vision, domain="hacker", support=support)
-    hacker = windows_gym_identity(runtime)
+    hacker = managed_gym_identity(runtime)
     assert hacker["receiver"].lower() == sha(receiver)
     assert "visualDetectorAndHUD" not in hacker
     runtime.domain = "gameplay"
-    visual = windows_gym_identity(runtime)
+    visual = managed_gym_identity(runtime)
     assert visual["visionSource"] == hacker["visionSource"]
     (support / "initialization-language-v1.txt").write_text("ja")
-    assert windows_gym_identity(runtime)["visualDetectorAndHUD"] != visual["visualDetectorAndHUD"]
+    assert managed_gym_identity(runtime)["visualDetectorAndHUD"] != visual["visualDetectorAndHUD"]
     receiver.unlink()
     try:
-        windows_gym_identity(runtime)
+        managed_gym_identity(runtime)
     except ValueError as error:
         assert "HollowKnightVisionInputReceiver" in str(error)
     else:
@@ -108,7 +109,7 @@ def verify_ppo_publication(root, vision):
     export_policy(base)
     save_json(base / "training-result.json", dict(botDomain="hacker", modelDirectory=base.name,
               createdAt="2026-01-01T00:00:00Z", nativeParity=True))
-    native = vision if os.name == "nt" else None
+    native = vision if USES_MANAGED_VISION_HOST else None
     if native is not None:
         corrupt = models / "bot-corrupt-newer"
         shutil.copytree(base, corrupt)
@@ -147,7 +148,7 @@ def verify_ppo_publication(root, vision):
     selected = playback_checkpoint(models, "hacker", native_verifier=native)
     assert selected is not None and selected.samefile(checkpoint), f"Expected {checkpoint}, got {selected}"
     assert sha(checkpoint / "model.zip") != manifest["modelSHA256"]
-    print("PASS installed Windows Gym scored held Attack, skipped a corrupt newer checkpoint, and preserved a verified PPO publication.")
+    print("PASS installed Gym scored held Attack, skipped a corrupt newer checkpoint, and preserved a verified PPO publication.")
     verify_atlas_direction(work, vision, checkpoint)
 
     projection = [0, room.observation_space.shape[0] - 1]
@@ -161,7 +162,7 @@ def verify_ppo_publication(root, vision):
     fixture = compact / "parity.json"
     write_parity_fixture(exported, fixture, observations=np.stack(observations))
     subprocess.run([vision, "--hacker-gym-observations", "verify", compact, fixture], check=True, timeout=45)
-    print("PASS installed Windows runtime matched PPO logits and decisions with projected observation columns.")
+    print("PASS installed Vision runtime matched PPO logits and decisions with projected observation columns.")
 
 
 def verify_atlas_direction(work, vision, checkpoint):
@@ -206,12 +207,12 @@ def verify_atlas_direction(work, vision, checkpoint):
     result = subprocess.run([vision, "--hacker-gym-observations", "verify-atlas-direction", folder, fixture],
                             check=True, capture_output=True, text=True, timeout=45)
     assert f"Verified {len(inputs)} Atlas direction observations." in result.stdout
-    print(f"PASS installed Windows runtime matched {len(inputs)} Stable-Baselines3 Atlas directions.")
+    print(f"PASS installed Vision runtime matched {len(inputs)} Stable-Baselines3 Atlas directions.")
 
 
 def verify_ability_training(root, native_tests):
     captures = root / "Windows ability captures"
-    subprocess.run(["dotnet", native_tests, "--export-skill-capture-probe", captures], check=True, timeout=45)
+    subprocess.run([DOTNET, native_tests, "--export-skill-capture-probe", captures], check=True, timeout=45)
     for domain in ("gameplay", "hacker"):
         curated = root / (domain + " clips")
         curated.mkdir()
@@ -243,11 +244,11 @@ def verify_ability_training(root, native_tests):
         fixture = root / (domain + "-native-abilities.json")
         fixture.write_text(json.dumps(dict(domain=domain, observations=source.tolist(),
                                            buttons=[expected[index] for index in values.argmax(axis=1)])))
-        subprocess.run(["dotnet", native_tests, "--verify-skill-actor-probe", root, fixture], check=True, timeout=45)
+        subprocess.run([DOTNET, native_tests, "--verify-skill-actor-probe", root, fixture], check=True, timeout=45)
 
 
 if __name__ == "__main__":
-    program = install / ("HollowKnightVision.Windows.Host.exe" if os.name == "nt" else "HollowKnightVision.Windows.Host")
+    program = install / ("HollowKnightVision.Windows.Host.exe" if os.name == "nt" else "hollow-knight-vision")
     with tempfile.TemporaryDirectory(prefix="hkv-gym-trainer-") as directory:
         root = Path(directory)
         verify_installed_runtime(root, program, Path(sys.argv[2]))

@@ -15,23 +15,23 @@ internal sealed record StencilInitializationStep(
     internal string Instruction => RequiredCount == 1
         ? $"Draw a box around {ClassName}."
         : $"Draw box {Occurrence} of {RequiredCount} around {ClassName}.";
+
+    internal string LocalizedInstruction(string language)
+    {
+        string Text(string key, params (string Key, string Value)[] values) => StencilGuidanceText.Text(language, key, values);
+        if (ContextIdentifier == "gameplay-hud")
+            return Text(Occurrence == 1 ? "drawHealthFirst" : "drawHealthSecond");
+        if (ClassIdentifier == "shared.select-decoration")
+            return Text("draw", ("object", Text(Occurrence == 1 ? "leftDecoration" : "rightDecoration")));
+        return Text(RequiredCount == 1 ? "draw" : "drawRepeated",
+            ("object", Text(ClassName).TrimEnd('.')), ("count", Occurrence.ToString()), ("total", RequiredCount.ToString()));
+    }
 }
 
 internal static class StencilInitializationPolicy
 {
     internal sealed record Requirement(string Identifier, string Name, int Count = 1, bool ModdedOnly = false);
     internal sealed record ContextRequirements(string Identifier, string Name, Requirement[] Requirements);
-
-    private sealed record ObjectDefinition(string Id, string Name);
-    private sealed record ContextDefinition(string ContextIdentifier, string Name, ObjectDefinition[] Objects);
-    private sealed record Occurrence(int? Minimum, int? Maximum);
-    private sealed record SetContract(string ContextIdentifier, bool RequiresAllContextObjects,
-        Dictionary<string, Occurrence>? OccurrenceOverrides);
-    private sealed record Contracts(SetContract[] LabelSets);
-    private static readonly JsonSerializerOptions JsonOptions = new() { PropertyNameCaseInsensitive = true };
-    private static T Resource<T>(string name) => JsonSerializer.Deserialize<T>(
-        File.ReadAllText(Path.Combine(AppContext.BaseDirectory, name)), JsonOptions)
-        ?? throw new InvalidDataException($"Missing {name}.");
 
     internal const string ProfileClearSaveClass = "select-profile.clear-save";
     internal static bool IsFirstPhaseStep(StencilInitializationStep step) => Phase(step.ContextIdentifier) == 1;
@@ -48,15 +48,15 @@ internal static class StencilInitializationPolicy
 
     private static ContextRequirements[] LoadContexts()
     {
-        var contracts = Resource<Contracts>("labeling-contracts.json");
-        return Resource<ContextDefinition[]>("labeling-contexts.json").Select(context =>
+        var contracts = LabelingContractCatalog.Bundled;
+        return LabelingContractCatalog.ScreenContexts.Select(context =>
         {
-            var contract = contracts.LabelSets.First(item => item.ContextIdentifier == context.ContextIdentifier);
-            return new ContextRequirements(context.ContextIdentifier, context.Name,
-                context.Objects.Select(item => new Requirement(item.Id, item.Name,
-                    item.Id == ProfileClearSaveClass ? 1 : contract.OccurrenceOverrides?.GetValueOrDefault(item.Id)?.Minimum
+            var contract = contracts.LabelSets.First(item => item.ContextIdentifier == context.Identifier);
+            return new ContextRequirements(context.Identifier, LabelingContractCatalog.ContextName(context.Identifier),
+                context.Labels.Select(item => new Requirement(item.Identifier, item.Name,
+                    item.Identifier == ProfileClearSaveClass ? 1 : contract.OccurrenceOverrides?.GetValueOrDefault(item.Identifier)?.Minimum
                         ?? (contract.RequiresAllContextObjects ? 1 : 0),
-                    context.ContextIdentifier == "mods" || item.Id == "shared.mods")).ToArray());
+                    context.Identifier == "mods" || item.Identifier == "shared.mods")).ToArray());
         }).ToArray();
     }
 
@@ -190,16 +190,7 @@ internal sealed class StencilInitializationCoordinator
     internal SavedLabelingExample? ExampleFor(string context) =>
         StencilInitializationPolicy.RequiredContexts.Any(item => item.Identifier == context)
             ? StencilInitializationPolicy.RepresentativeExample(store.Load(), context, LanguageIdentifier, mode) : null;
-    internal string Instruction(StencilInitializationStep step)
-    {
-        if (step.ContextIdentifier == "gameplay-hud")
-            return Text(step.Occurrence == 1 ? "drawHealthFirst" : "drawHealthSecond");
-        if (step.ClassIdentifier == "shared.select-decoration")
-            return Text("draw", ("object", Text(step.Occurrence == 1 ? "leftDecoration" : "rightDecoration")));
-        return Text(step.RequiredCount == 1 ? "draw" : "drawRepeated",
-            ("object", Text(step.ClassName).TrimEnd('.')), ("count", step.Occurrence.ToString()),
-            ("total", step.RequiredCount.ToString()));
-    }
+    internal string Instruction(StencilInitializationStep step) => step.LocalizedInstruction(LanguageIdentifier);
     internal StencilInitializationStep? NavigationStep(string? navigationContext = null)
     {
         if (navigationContext is null && !HasUsableHUD

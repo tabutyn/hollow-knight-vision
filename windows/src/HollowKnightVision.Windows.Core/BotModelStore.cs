@@ -13,6 +13,7 @@ public sealed record BotCheckpointVersion(string Id, string Name, DateTimeOffset
 {
     public string DisplayName => CreatedAt is { } created ? $"{Name} · {created.LocalDateTime:g}" : Name;
     public IReadOnlyList<BotCheckpointScore> Scores { get; init; } = [];
+    public string? Directory { get; init; }
 }
 
 public sealed record BotCheckpointCatalog(IReadOnlyList<BotCheckpointVersion> Versions, string? ActiveId, string? PreviousId);
@@ -35,11 +36,14 @@ public sealed class BotModelStore(string root, BotCaptureDomain domain)
 
     public BotPlaybackModel? LoadPlayback() => LoadPlayback(out _);
 
-    internal BotPlaybackModel? LoadPlayback(out BotPlaybackModel? latest) => LoadPlayback(honorManualChoice: true, out latest);
+    public BotPlaybackModel? InspectPlayback() => LoadPlayback(honorManualChoice: true, persistSelection: false, out _);
 
-    internal BotPlaybackModel? UseLatestVerified() => LoadPlayback(honorManualChoice: false, out _);
+    internal BotPlaybackModel? LoadPlayback(out BotPlaybackModel? latest) =>
+        LoadPlayback(honorManualChoice: true, persistSelection: true, out latest);
 
-    private BotPlaybackModel? LoadPlayback(bool honorManualChoice, out BotPlaybackModel? latest)
+    internal BotPlaybackModel? UseLatestVerified() => LoadPlayback(honorManualChoice: false, persistSelection: true, out _);
+
+    private BotPlaybackModel? LoadPlayback(bool honorManualChoice, bool persistSelection, out BotPlaybackModel? latest)
     {
         lock (SelectionLock)
         {
@@ -53,7 +57,7 @@ public sealed class BotModelStore(string root, BotCaptureDomain domain)
                     && TryLoadSelected(currentDirectory) is { } manual)
                     return manual;
 
-                SaveSelection(name, selected, manualChoiceThrough: null);
+                if (persistSelection) SaveSelection(name, selected, manualChoiceThrough: null);
                 return latest;
             }
             return TryLoadSelected(currentDirectory) ?? TryLoadSelected(FindDirectory(selected.PreviousDirectory));
@@ -70,12 +74,13 @@ public sealed class BotModelStore(string root, BotCaptureDomain domain)
                 var id = Path.GetFileName(item.Directory);
                 return new BotCheckpointVersion(id, item.Name ?? id, item.TrainingResult.CreatedAt)
                 {
-                    Scores = ReadScores(item.TrainingResult)
+                    Scores = ReadScores(item.TrainingResult),
+                    Directory = item.Directory
                 };
             }).ToList();
             if (FindDirectory("v1") is { } baseVersion && HasNativeExport(baseVersion)
                 && ReadManifestForDomain(baseVersion) is { } manifest && !versions.Any(item => SameName(item.Id, "v1")))
-                versions.Add(new("v1", manifest.Name ?? "v1", null));
+                versions.Add(new("v1", manifest.Name ?? "v1", null) { Directory = baseVersion });
             return new(versions.AsReadOnly(), FindListed(selection.Directory), FindListed(selection.PreviousDirectory));
 
             string? FindListed(string? id) => versions.FirstOrDefault(item => SameName(item.Id, id))?.Id;

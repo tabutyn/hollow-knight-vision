@@ -230,8 +230,7 @@ public static class BotObservationBuilder
             LifebloodCocoons = Normalize(fresh ? predictions.Where(d => LabelingClassIdentity.CanonicalIdentifier(d.ClassIdentifier) == "world.lifeblood-cacoon").Select(ProjectBox) : null, terrain),
             VisualContext = new(image.Width, image.Height / (double)image.Width, camera?.X / image.Width, camera?.Y / image.Width),
             BlueHealthOutcomes = Validate(blueHealth),
-            MeasuredHealth = hud is { EstablishesGameplay: true, HoldsHealthMask: false }
-                ? hud.Health.Count(item => item.Kind != "empty") : null,
+            MeasuredHealth = hud?.MeasuredHealth,
             DriveDirection = input is { } held ? KnightLevelWalk.Direction(held) : null,
             Grounded = grounded
         };

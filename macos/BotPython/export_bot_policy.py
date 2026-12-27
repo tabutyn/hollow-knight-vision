@@ -2,10 +2,50 @@
 from __future__ import annotations
 import argparse
 import hashlib
+from io import BytesIO
 import json
 from pathlib import Path
+from zipfile import ZipFile
 
 from hkv_bot_dataset import ACTION_SIZES, TRAVERSE_ACTION_SIZES, HISTORY_LENGTH, SCHEMAS
+
+
+def load_policy_tensors(path, digest):
+    import torch
+
+    with path.open('rb') as raw:
+        checksum = hashlib.sha256()
+        for block in iter(lambda: raw.read(1024 * 1024), b''):
+            checksum.update(block)
+        if checksum.hexdigest() != digest:
+            raise ValueError('The model archive does not match its recorded checkpoint digest')
+        raw.seek(0)
+        with ZipFile(raw) as archive:
+            matches = [entry for entry in archive.infolist() if entry.filename == 'policy.pth']
+            if len(matches) != 1 or not 0 < matches[0].file_size <= 32 * 1024 * 1024:
+                raise ValueError('The checkpoint has no supported policy tensor archive')
+            weights = torch.load(BytesIO(archive.read(matches[0])), map_location='cpu', weights_only=True)
+    if (not isinstance(weights, dict) or not weights
+            or any(not isinstance(key, str) or type(value) is not torch.Tensor or value.dtype != torch.float32
+                   or value.layout != torch.strided or not torch.isfinite(value).all()
+                   for key, value in weights.items())):
+        raise ValueError('Invalid policy or value tensors in the checkpoint')
+    return weights
+
+
+def verify_actor_tensors(actor, weights):
+    import numpy as np
+
+    keys = {name for name in weights if name.startswith(('mlp_extractor.policy_net.', 'action_net.'))}
+    for index, (expected_weights, expected_bias, hidden) in enumerate(actor.layers):
+        name = f'mlp_extractor.policy_net.{index * 2}' if hidden else 'action_net'
+        for suffix, expected in (('weight', expected_weights), ('bias', expected_bias)):
+            key = f'{name}.{suffix}'
+            if key not in keys or not np.array_equal(weights[key].numpy(), expected):
+                raise ValueError('Checkpoint actor tensors disagree with the native export')
+            keys.remove(key)
+    if keys:
+        raise ValueError('The native export is missing checkpoint actor layers')
 
 
 def export_policy(model_directory, output_directory=None):

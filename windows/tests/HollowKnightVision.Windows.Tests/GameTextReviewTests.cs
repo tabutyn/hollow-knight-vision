@@ -47,6 +47,26 @@ internal static class GameTextReviewTests
             var model = await preferred.Client.FindResidentAsync(LocalThinkingModel.Llama, true, default);
             Check(model is { OnCompatibilityService: true, Model.Identifier: "llama3.2-vision:11b" }
                 && preferred.Calls.Count == 1, "preferred model selected without consulting the other service");
+
+            var imageCalls = 0;
+            using var images = new Fixture((request, token) =>
+            {
+                using var payload = JsonDocument.Parse(request.Body!);
+                var options = payload.RootElement.GetProperty("options");
+                if (++imageCalls == 1)
+                {
+                    Check(!options.TryGetProperty("num_gpu", out _), "the first image request uses the configured runner");
+                    return Task.FromResult(Raw("""{"error":"llama-server completion error: failed to process mtmd chunk"}""",
+                        HttpStatusCode.InternalServerError));
+                }
+                Check(options.GetProperty("num_gpu").GetInt32() == 0, "a confirmed image runner failure retries on CPU");
+                return Task.FromResult(Chat("""{"menu":"wait"}"""));
+            });
+            var resident = new ResidentThinkingModel(LocalThinkingModel.Gemma, 4096, false);
+            for (var index = 0; index < 2; index++)
+                _ = await images.Client.ChatTextAsync(resident, [new("user", "Frame", ["image"])], new { }, 32, true,
+                    default, ThinkingRequestKind.Menu, retryImageOnCpu: true);
+            Check(imageCalls == 3, "subsequent image requests reuse the working CPU path");
         });
     }
 
@@ -94,10 +114,13 @@ internal static class GameTextReviewTests
                         {"quests":[],"destinations":[{"text":"The West Gate","sources":[2]}],"unknowns":[]}
                         """));
                 });
-                var review = new GameTextReviewSession(reader, server.Client);
                 var statuses = new List<string?>();
+                reader.SetEnabled(false);
+                _ = await new GameTextReviewSession(reader, server.Client).ReviewAsync(On, statuses.Add, default);
+                Check(server.Calls.Count == 0, "the default session stops when game text reading is off");
+                var review = new GameTextReviewSession(reader, server.Client, reviewSavedText: true);
                 _ = await review.ReviewAsync(new(), statuses.Add, default);
-                Check(server.Calls.Count == 0, "proofreading defaults off");
+                Check(server.Calls.Count == 0, "offline proofreading defaults off");
                 var wait = await review.ReviewAsync(On, statuses.Add, default);
                 Check(wait.TotalSeconds == 12 && server.Calls.Count == 1 && statuses[^1]!.Contains("loaded"),
                     "an unloaded model must not receive a generation request");

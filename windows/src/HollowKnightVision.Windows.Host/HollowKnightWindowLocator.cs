@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Text;
+using HollowKnightVision.Windows.Core;
 
 namespace HollowKnightVision.Windows.Host;
 
@@ -58,7 +59,7 @@ public static class GameWindowSelection
 public static class SourceWindowIdentity
 {
     public static bool IsHollowKnightProcess(string? processName) => Normalize(processName) is
-        "hollowknight" or "hollowknight64" or "hollowknight32";
+        "hollowknight" or "hollowknight64" or "hollowknight32" or "hollowknightx8664";
 
     /// <summary>
     /// Focus, occlusion and desktop placement are intentionally absent. The
@@ -105,6 +106,7 @@ public static class HollowKnightWindowLocator
 
     public static HollowKnightWindow? FindBest()
     {
+        if (OperatingSystem.IsLinux()) return LinuxX11GameWindow.FindBest();
         if (!OperatingSystem.IsWindows()) return null;
         var candidates = new List<HollowKnightWindow>();
         _ = EnumWindows((window, _) =>
@@ -172,6 +174,7 @@ public static class HollowKnightWindowLocator
 
     public static bool OwnsForegroundWindow(int processId)
     {
+        if (OperatingSystem.IsLinux()) return LinuxX11GameWindow.OwnsForegroundWindow(processId);
         if (!OperatingSystem.IsWindows()) return false;
         return GetWindowThreadProcessId(GetForegroundWindow(), out var foregroundProcessId) != 0
             && foregroundProcessId == processId;
@@ -179,6 +182,7 @@ public static class HollowKnightWindowLocator
 
     public static bool TryBringToForeground(HollowKnightWindow window)
     {
+        if (OperatingSystem.IsLinux()) return LinuxX11GameWindow.Activate(window.Handle, window.ProcessId);
         if (!OperatingSystem.IsWindows()) return false;
         if (window.IsMinimized) _ = ShowWindowAsync(window.Handle, ShowRestore);
         if (GetForegroundWindow() == window.Handle) return true;
@@ -215,6 +219,9 @@ public static class HollowKnightWindowLocator
         }
         return GetForegroundWindow() == window.Handle;
     }
+
+    public static bool TryActivateLinuxCaptureTarget(DesktopCaptureTarget target) =>
+        OperatingSystem.IsLinux() && LinuxX11GameWindow.Activate((nint)target.WindowHandle, target.ProcessId);
 
     private static bool IsStandardTopLevel(nint window)
     {

@@ -89,15 +89,52 @@ public static class BotTrainingJob
         if (!plan.CanTrain) throw new InvalidOperationException(plan.Unavailable);
         if (!File.Exists(launcher) || !File.Exists(host))
             throw new FileNotFoundException("Install the current Windows build to train the bot.");
-        var run = Path.Combine(root, "training-runs", id.ToString("D"));
-        var selection = Path.Combine(run, "selection.json");
-        AtomicFile.Write(selection, JsonSerializer.SerializeToUtf8Bytes(plan.Clips));
+        var selection = WriteSelection(root, id, plan);
         var start = new ProcessStartInfo("powershell.exe");
         foreach (var argument in new[] { "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", launcher,
             "-BotRoot", root, "-RunId", id.ToString("D"), "-Selection", selection, "-Domain", plan.Domain, "-Vision", host })
             start.ArgumentList.Add(argument);
         if (plan.UpgradeObservations) start.ArgumentList.Add("-UpgradeObservations");
         return start;
+    }
+
+    public static ProcessStartInfo PreparePython(string root, string python, string trainer, string host, Guid id, BotTrainingPlan plan)
+    {
+        if (!plan.CanTrain) throw new InvalidOperationException(plan.Unavailable);
+        if (!File.Exists(trainer) || !File.Exists(host))
+            throw new FileNotFoundException("Install the current Vision package to train the bot.");
+        if (!File.Exists(python))
+            throw new FileNotFoundException("The bot training environment is missing. Run training/setup-training.sh bot from the installed package.");
+
+        var selection = WriteSelection(root, id, plan);
+        var start = new ProcessStartInfo(python)
+        {
+            UseShellExecute = false,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true
+        };
+        foreach (var argument in new[] { "-X", "utf8", "-u", "-B", trainer, "--root", root, "--selection", selection,
+            "--run-id", id.ToString("D"), "--domain", plan.Domain, "--follow-playback", "--native-verifier", host })
+            start.ArgumentList.Add(argument);
+        if (plan.Domain == "gameplay")
+        {
+            start.ArgumentList.Add("--wall-extractor");
+            start.ArgumentList.Add(host);
+        }
+        if (plan.UpgradeObservations) start.ArgumentList.Add("--upgrade-observations");
+        start.Environment.TryAdd("OMP_NUM_THREADS", "2");
+        start.Environment.TryAdd("MKL_NUM_THREADS", "2");
+        start.Environment["MPLCONFIGDIR"] = Path.Combine(RunDirectory(root, id), "matplotlib");
+        return start;
+    }
+
+    public static string RunDirectory(string root, Guid id) => Path.Combine(root, "training-runs", id.ToString("D"));
+
+    private static string WriteSelection(string root, Guid id, BotTrainingPlan plan)
+    {
+        var selection = Path.Combine(RunDirectory(root, id), "selection.json");
+        AtomicFile.Write(selection, JsonSerializer.SerializeToUtf8Bytes(plan.Clips));
+        return selection;
     }
 
     public static BotPlaybackModel VerifyCompleted(string root, BotCaptureDomain domain, Guid id)

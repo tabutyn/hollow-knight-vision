@@ -10,6 +10,7 @@ import math
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import time
 import uuid
@@ -27,6 +28,25 @@ SUPPORTED_SCENES = {START, "Town", ""}
 NEUTRAL = [0, 0, 0, 0]
 SPAWN_ATTEMPTS = 3
 DAMAGE_COST = 5.0
+
+
+def validate_standalone_game(game):
+    if not sys.platform.startswith("linux"):
+        return
+    root = Path(game).resolve().parent
+    steamapps = root.parent.parent
+    steam = root.parent.name == "common" and steamapps.name == "steamapps" and (steamapps / "appmanifest_367520.acf").is_file()
+    if not steam:
+        try:
+            with (root / "hkv-game-install.json").open("rb") as stream:
+                data = stream.read(64 * 1024 + 1)
+            receipt = json.loads(data) if len(data) <= 64 * 1024 else None
+            steam = (isinstance(receipt, dict) and receipt.get("installed") is True
+                     and receipt.get("steamLibrarySource") is True)
+        except (OSError, ValueError):
+            pass
+    if steam:
+        raise ValueError("This Hollow Knight installation came from Steam. Choose a licensed standalone copy for --standalone.")
 
 
 def waypoint_contact(frame, target, previous_tick):
@@ -259,21 +279,51 @@ class EpisodeScore:
                     rightward_distance=round(self.best_x - self.start, 2))
 
 
+def gameplay_localizer_arguments(crawlid=None, knight=None, deposit=None):
+    overrides = [crawlid, knight, deposit]
+    while overrides and overrides[-1] is None:
+        overrides.pop()
+    return [path or "-" for path in overrides]
+
+
+def add_gameplay_arguments(parser):
+    linux = sys.platform.startswith("linux")
+    if os.name == "nt" or linux:
+        parser.add_argument("--knight-localizer", type=lambda value: Path(value).resolve(),
+                            help="ONNX Knight localizer run directory or actor calibration JSON for Gameplay.")
+    if linux:
+        parser.add_argument("--mesa-software", action="store_true",
+                            help="Use the Mesa software renderer for the Linux Gameplay game worker.")
+
+
+def linux_gameplay_renderer(domain, mesa_software=False):
+    if domain == "gameplay" and sys.platform.startswith("linux"):
+        if mesa_software or os.environ.get("LIBGL_ALWAYS_SOFTWARE", "").lower() in ("1", "true"):
+            return "mesa-software"
+    return None
+
+
 class HackerGym(gym.Env):
     metadata = {"render_modes": []}
 
     def __init__(self, *, game, vision, labels, version, domain="hacker", supports_masked=False, max_steps=1200, stall_steps=100, deadline=math.inf,
                  visual_confirmation=None, training_render_hz=60, knight_confirmation=None, deposit_confirmation=None,
                  path_connections=None, exit_path_objective=None, visual_support_root=None, traverse_controls=False,
-                 traverse_frame=False, evaluation_actor=None, motor_frame="routeRelative"):
+                 traverse_frame=False, evaluation_actor=None, motor_frame="routeRelative", standalone=False,
+                 mesa_software=False):
         if training_render_hz not in (60, 120):
             raise ValueError("Training render rate must be 60 or 120 Hz")
         self.training_render_hz = training_render_hz
         self.game, self.vision, self.labels = map(Path, (game, vision, labels))
+        self.standalone = standalone
+        self.game_launched = False
+        if standalone:
+            validate_standalone_game(self.game)
         self.version, self.max_steps, self.stall_steps = version, max_steps, stall_steps
         if domain not in ("gameplay", "hacker"):
             raise ValueError("Unknown bot domain")
         self.domain, self.supports_masked = domain, supports_masked
+        self.mesa_software = mesa_software
         self.visual_confirmation = visual_confirmation
         self.knight_confirmation = knight_confirmation
         self.deposit_confirmation = deposit_confirmation
@@ -524,10 +574,8 @@ class HackerGym(gym.Env):
                          str(self.supports_masked).lower()] if visual else
                         [self.vision, "--hacker-gym-observations", str(self.version), self.labels])
         if visual:
-            overrides = [self.visual_confirmation, self.knight_confirmation, self.deposit_confirmation]
-            while overrides and overrides[-1] is None:
-                overrides.pop()
-            encoder_args.extend(path or "-" for path in overrides)
+            encoder_args.extend(gameplay_localizer_arguments(self.visual_confirmation, self.knight_confirmation,
+                                                             self.deposit_confirmation))
         encoder_temp = self.directory / "encoder-tmp"
         encoder_temp.mkdir()
         encoder_env = dict(os.environ, TMPDIR=str(encoder_temp), HKV_GYM_LABELS=str(self.labels))
@@ -545,12 +593,54 @@ class HackerGym(gym.Env):
             encoder_env["HKV_ATLAS_PATH_CONNECTIONS"] = str(self.path_connections)
         if self.exit_path_objective is not None:
             encoder_env.update(HKV_GYM_EXIT_X=str(self.exit_path_objective[0]), HKV_GYM_EXIT_Y=str(self.exit_path_objective[1]))
+        worker_env = dict(os.environ, HKV_GYM_DIRECTORY=str(self.directory))
+        linux = sys.platform.startswith("linux")
+        if linux:
+            # Keep Unity settings and saves private even before the receiver
+            # can set its no-save flags.
+            config_home = self.directory / "unity-config"
+            config_home.mkdir()
+            worker_env["XDG_CONFIG_HOME"] = str(config_home)
+            self._initialize_linux_language(config_home)
+            if linux_gameplay_renderer(self.domain, self.mesa_software) == "mesa-software":
+                worker_env["LIBGL_ALWAYS_SOFTWARE"] = "1"
+        if self.standalone:
+            for variable in ("SteamAppId", "SteamGameId", "SteamOverlayGameId", "STEAM_COMPAT_APP_ID",
+                             "STEAM_COMPAT_DATA_PATH", "STEAM_COMPAT_CLIENT_INSTALL_PATH"):
+                worker_env.pop(variable, None)
+        else:
+            worker_env.update(SteamAppId="367520", SteamGameId="367520")
         self.encoder = subprocess.Popen(encoder_args, env=encoder_env, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
-        self.worker = subprocess.Popen([self.game, "-batchmode", *([] if visual else ["-nographics"]), "-screen-width", "960",
+        game_options = ["-batchmode", *([] if visual else ["-nographics"])]
+        self.worker = subprocess.Popen([self.game, *game_options, "-screen-width", "960",
             "-screen-height", "540", "-logFile", self.directory / "unity.log"],
-            cwd=self.game.parent if os.name == "nt" else self.directory,
-            env=dict(os.environ, HKV_GYM_DIRECTORY=str(self.directory), SteamAppId="367520", SteamGameId="367520"),
+            cwd=self.game.parent if os.name == "nt" or linux else self.directory, env=worker_env,
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.game_launched = True
+
+    def _initialize_linux_language(self, config_home):
+        # The uninitialized game asks for a language before the mod loader can
+        # start. Seed only these preferences, without copying any saved state.
+        languages = dict(en="EN", es="ES", fr="FR", it="IT", ja="JA", ko="KO", ru="RU", de="DE",
+                         **{"pt-BR": "PT", "zh-Hans": "ZH", "zh-Hant": "ZH_TW"})
+        selected = "en"
+        if self.visual_support_root is not None:
+            setting = Path(self.visual_support_root) / "initialization-language-v1.txt"
+            if setting.is_file():
+                selected = setting.read_text(encoding="utf-8-sig").strip()
+        code = base64.b64encode(languages.get(selected, "EN").encode("ascii")).decode("ascii")
+        preferences = (
+            '<unity_prefs version_major="1" version_minor="1">\n'
+            '  <pref name="GameLangSet" type="int">1</pref>\n'
+            f'  <pref name="M2H_lastLanguage" type="string">{code}</pref>\n'
+            '</unity_prefs>\n'
+        )
+        # Unity may select its early bootstrap company and product names before
+        # discovering the final game identity.
+        for name in ("Team Cherry/Hollow Knight", "unknown/unknown"):
+            destination = config_home / "unity3d" / name
+            destination.mkdir(parents=True)
+            (destination / "prefs").write_text(preferences, encoding="utf-8")
 
     def step(self, action):
         if self.last_frame is None or self.ended or not self.action_space.contains(action):

@@ -6,6 +6,26 @@ namespace HollowKnightVision.Windows.Host;
 
 internal sealed record GymRuntimeInfo(string VisionSource, string Receiver, string? VisualDetectorAndHUD)
 {
+    internal sealed record AuthoredInputs(string Ground, int AuthoredLines, string? PathConnections);
+
+    public static AuthoredInputs ReadAuthoredInputs(string supportRoot)
+    {
+        supportRoot = LabelingModelLifecycle.ResolveSupportRoot(supportRoot);
+        return ReadAuthoredInputs(Path.Combine(supportRoot, GroundTruthLineStore.Filename),
+            Path.Combine(supportRoot, AtlasPathLinkStore.Filename));
+    }
+
+    public static AuthoredInputs ReadAuthoredInputs(string ground, string paths)
+    {
+        if (!File.Exists(ground))
+            throw new FileNotFoundException($"Authored Atlas ground is missing at {ground}.", ground);
+        var count = new GroundTruthLineStore(ground).Load().AuthoredLines.Count();
+        if (count == 0) throw new InvalidDataException($"No authored terrain lines in {ground}.");
+
+        if (new AtlasPathLinkStore(paths).Issue is { } issue) throw new InvalidDataException(issue);
+        return new(ground, count, File.Exists(paths) ? paths : null);
+    }
+
     public static GymRuntimeInfo Read(string domain, string executable, string supportRoot, string? detectorOverride,
         IReadOnlyList<string>? localizerOverrides = null)
     {
