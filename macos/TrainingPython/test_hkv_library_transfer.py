@@ -23,7 +23,7 @@ class LibraryTransferTests(unittest.TestCase):
     def write(root, name, value):
         target = root / name
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(value)
+        target.write_text(value, encoding="utf-8")
 
     def round_trip(self, source, destination, name):
         bundle = self.root / f"{name}.hkvtraining"
@@ -149,7 +149,7 @@ class LibraryTransferTests(unittest.TestCase):
             manifest = json.loads(archive.read("transfer.json"))
             self.assertEqual(manifest["schemaVersion"], 6)
             self.assertIn(OBJECT_CATALOG, manifest["snapshot"]["files"])
-        self.assertEqual(json.loads((self.windows / OBJECT_CATALOG).read_text()), json.loads(definition))
+        self.assertEqual(json.loads((self.windows / OBJECT_CATALOG).read_text(encoding="utf-8")), json.loads(definition))
         self.assertEqual((self.windows / example).read_bytes(), (self.mac / example).read_bytes())
         # Reformatting the same shared definitions on either platform is not a conflict.
         self.write(self.mac, OBJECT_CATALOG, self.custom_catalog(("café-lamp", "Café Lamp"),
@@ -158,7 +158,7 @@ class LibraryTransferTests(unittest.TestCase):
                                       ("stone-arch", "Stone Arch"))
         self.write(self.windows, OBJECT_CATALOG, updated)
         self.round_trip(self.windows, self.mac, "updated-classes")
-        self.assertEqual(json.loads((self.mac / OBJECT_CATALOG).read_text()), json.loads(updated))
+        self.assertEqual(json.loads((self.mac / OBJECT_CATALOG).read_text(encoding="utf-8")), json.loads(updated))
 
     def test_legacy_bundle_shares_labels_without_touching_the_catalog(self):
         example = "labeling-v1/examples/custom/example.json"
@@ -193,7 +193,7 @@ class LibraryTransferTests(unittest.TestCase):
         export_library(self.mac, bundle)
         with self.assertRaisesRegex(ValueError, f"changed on both machines: {OBJECT_CATALOG}"):
             import_library(self.windows, bundle, "windows")
-        self.assertEqual((self.windows / OBJECT_CATALOG).read_text(), local)
+        self.assertEqual((self.windows / OBJECT_CATALOG).read_text(encoding="utf-8"), local)
         self.assertFalse((self.windows / added).exists())
 
     def test_catalog_requires_version_six_and_valid_definitions(self):
